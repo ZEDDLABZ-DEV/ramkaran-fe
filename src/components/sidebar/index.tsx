@@ -3,7 +3,7 @@
 
 import { useContext, useEffect, useState } from 'react';
 import { Tooltip } from 'antd';
-import { LiaHardHatSolid } from 'react-icons/lia';
+import rkLogo from '../../assets/rklogo.jpeg';
 import { BiChevronLeft, BiChevronRight } from 'react-icons/bi';
 import { GrSettingsOption, GrUserWorker } from 'react-icons/gr';
 import { GoProjectRoadmap, GoTasklist } from 'react-icons/go';
@@ -82,10 +82,10 @@ const Sidebar = () => {
         )}
       </div>
       <div className="border-b border-[#E5E7EB] flex items-center justify-between px-4">
-        <div className="py-4">
-          <LiaHardHatSolid color="#1F2937" size={sidebarOpen ? 40 : 30} />
+        <div className="py-4 flex items-center gap-2">
+          <img src={rkLogo} alt="R.K Associates" className={`${sidebarOpen ? 'w-10 h-10' : 'w-8 h-8'} rounded-full object-cover`} />
           {sidebarOpen && (
-            <h1 className="text-md font-bold tracking-wide bg-linear-to-r text-[#1F2937] uppercase">
+            <h1 className="text-md font-bold tracking-wide bg-linear-to-r text-[#1F2937] uppercase m-0">
               R.K Associates
             </h1>
           )}

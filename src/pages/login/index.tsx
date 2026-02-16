@@ -2,7 +2,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
 import { Form, Input } from 'antd';
-import { LiaHardHatSolid } from 'react-icons/lia';
+import rkLogo from '../../assets/rklogo.jpeg';
 import { Request } from '../../utils/Request';
 import { useNavigate } from 'react-router-dom';
 import { useContext, useEffect, useState } from 'react';
@@ -85,10 +85,12 @@ const Login = () => {
         <div className="relative bg-linear-to-br from-white to-gray-100 text-black rounded-2xl shadow-2xl w-full max-w-md p-8 space-y-6 backdrop-blur-md">
           {/* App Title */}
 
-          <h2 className="text-2xl m-0 font-extrabold tracking-wide uppercase bg-linear-to-r from-black to-gray-700 bg-clip-text text-transparent">
-            <LiaHardHatSolid color="#000" />
-            R.K Associates
-          </h2>
+          <div className="flex items-center gap-3">
+            <img src={rkLogo} alt="R.K Associates" className="w-12 h-12 rounded-full object-cover" />
+            <h2 className="text-2xl m-0 font-extrabold tracking-wide uppercase bg-linear-to-r from-black to-gray-700 bg-clip-text text-transparent">
+              R.K Associates
+            </h2>
+          </div>
           <h1 className="text-xl font-semibold text-gray-400">Welcome Back</h1>
           <p className="text-center font-medium text-gray-400">
             Login to your account
