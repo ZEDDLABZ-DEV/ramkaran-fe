@@ -14,6 +14,7 @@ import { HiOutlineFolderOpen } from 'react-icons/hi';
 // import { LuClipboardList } from 'react-icons/lu';
 import { CgLogOut, CgUser } from 'react-icons/cg';
 import { TbDashboard } from 'react-icons/tb';
+import { TbWallet } from 'react-icons/tb';
 // import { FaInstagram } from 'react-icons/fa';
 import { useNavigate } from 'react-router-dom';
 import { AuthContext } from '../../context/AuthContext';
@@ -42,6 +43,7 @@ const Sidebar = () => {
     // { name: 'BOQ Upload', icon: <HiOutlineDocumentText size={20} />, path: '/boq', permission: 'view_projects' },
     // { name: 'Material Requests', icon: <MdOutlineRequestPage size={20} />, path: '/material-requests', permission: 'view_projects' },
     { name: 'File Manager', icon: <HiOutlineFolderOpen size={20} />, path: '/file-manager', permission: 'view_projects' },
+    { name: 'Budget Tracker', icon: <TbWallet size={20} />, path: '/budget-tracker' },
     // { name: 'Purchase Orders', icon: <LuClipboardList size={20} />, path: '/purchase-orders', permission: 'view_projects' },
     // { name: "GRN", icon: <HiOutlineDocumentText size={20} />, path: '/grn', permission: ['view_projects', 'view_purchase_orders'] },
     { name: 'Roles & Permissions', icon: <GiRobotLeg size={20} />, path: '/roles-permissions', permission: 'manage_roles' },

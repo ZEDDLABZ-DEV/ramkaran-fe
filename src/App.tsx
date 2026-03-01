@@ -15,6 +15,7 @@ import { FileManager } from './pages/file-manager';
 import { PurchaseOrders } from './pages/purchase-orders';
 import { GRN } from './pages/grn';
 import {Vendors} from './pages/vendors';
+import { BudgetTracker } from './pages/budget-tracker';
 // import { TodoList } from './pages/todolist/index.tsx';
 // import { Instagram } from './pages/instagram/index.tsx';
 
@@ -37,6 +38,7 @@ function App() {
           <Route path="/file-manager" element={<FileManager />} />
           <Route path="/purchase-orders" element={<PurchaseOrders />} />
           <Route path="/grn" element={<GRN />} />
+          <Route path="/budget-tracker" element={<BudgetTracker />} />
           {/* <Route path="/list" element={<TodoList />} /> */}
           {/* <Route path="/instagram" element={<Instagram />} /> */}
         </Routes>
