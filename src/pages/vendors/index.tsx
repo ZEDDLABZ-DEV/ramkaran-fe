@@ -7,6 +7,10 @@ import {
   Input,
   Skeleton,
   Empty,
+  Select,
+  Tag,
+  Upload,
+  Button,
 } from "antd"
 import { toast } from "react-hot-toast"
 import { ParentLayout } from "../../layout/ParentLayout"
@@ -26,10 +30,82 @@ import {
   FiEye,
 } from "react-icons/fi"
 import { HiOutlineOfficeBuilding } from "react-icons/hi"
+import { UploadOutlined } from "@ant-design/icons"
+
+const normFile = (e: any) => {
+  if (Array.isArray(e)) return e
+  return e?.fileList
+}
+
+/** Matches backend `vendorDocumentsUpload`: PDF + images (PNG, JPEG, WebP, …; not SVG) */
+const VENDOR_DOC_ACCEPT =
+  "image/*,.pdf,application/pdf,.jpg,.jpeg,.png,.gif,.webp,.bmp,.tif,.tiff,.heic,.heif,.avif"
+
+function appendVendorPdfFiles(fd: FormData, values: any) {
+  const fields: [string, string][] = [
+    ["gstCertificate", "gstCertificate"],
+    ["cancelledCheque", "cancelledCheque"],
+    ["agreementQuotation", "agreementQuotation"],
+    ["panCard", "panCard"],
+  ]
+  for (const [formKey, apiName] of fields) {
+    const list = values[formKey]
+    const file = list?.[0]?.originFileObj ?? list?.[0]
+    if (file instanceof File) {
+      fd.append(apiName, file)
+    }
+  }
+}
+
+function buildVendorFormData(values: any) {
+  const fd = new FormData()
+  const keys = [
+    "name",
+    "vendorType",
+    "contactPerson",
+    "phone",
+    "email",
+    "address",
+    "city",
+    "state",
+    "country",
+    "zipCode",
+    "gstNumber",
+    "panNumber",
+    "bankName",
+    "accountHolderName",
+    "accountNumber",
+    "ifscCode",
+    "notes",
+  ] as const
+  for (const k of keys) {
+    const v = values[k]
+    if (v !== undefined && v !== null && v !== "") {
+      fd.append(k, String(v))
+    }
+  }
+  appendVendorPdfFiles(fd, values)
+  return fd
+}
+
+/** Matches Prisma `VendorType` — Add Vendor wizard (mobile) */
+const VENDOR_TYPE_OPTIONS = [
+  { value: "MATERIAL_SUPPLIER", label: "Material Supplier" },
+  { value: "LABOR_CONTRACTOR", label: "Labor Contractor" },
+  { value: "SERVICE_PROVIDER", label: "Service Provider" },
+  { value: "EQUIPMENT_RENTAL", label: "Equipment Rental" },
+  { value: "TRANSPORTER", label: "Transporter" },
+] as const
+
+function vendorTypeLabel(t?: string) {
+  if (!t) return ""
+  return VENDOR_TYPE_OPTIONS.find((o) => o.value === t)?.label ?? t
+}
 
 interface Vendor {
   id: string
   name: string
+  vendorType?: string
   contactPerson?: string
   phone?: string
   email?: string
@@ -40,14 +116,26 @@ interface Vendor {
   zipCode?: string
   gstNumber?: string
   panNumber?: string
+  bankName?: string
+  accountHolderName?: string
+  accountNumber?: string
+  ifscCode?: string
+  gstCertificateUrl?: string
+  cancelledChequeUrl?: string
+  agreementQuotationUrl?: string
+  panCardUrl?: string
   notes?: string
+  approvalStatus?: "PENDING" | "APPROVED" | "REJECTED"
+  status?: string
   createdAt?: string
 }
 
 const Vendors = () => {
   const [vendors, setVendors] = useState<Vendor[]>([])
   const [loading, setLoading] = useState(false)
-  const { permissions = [] } = useContext(AuthContext) as any
+  const { permissions = [], user } = useContext(AuthContext) as any
+  const roleName = user?.role?.name?.toLowerCase?.()
+  const isAdmin = roleName === "admin" || roleName === "super_admin"
   const [createModalOpen, setCreateModalOpen] = useState(false)
   const [createLoading, setCreateLoading] = useState(false)
   const [form] = Form.useForm()
@@ -73,23 +161,14 @@ const Vendors = () => {
   const handleCreateVendor = async (values: any) => {
     try {
       setCreateLoading(true)
-      await Request.post("/v1/api/vendors", {
-        name: values.name,
-        contactPerson: values.contactPerson || "",
-        phone: values.phone || "",
-        email: values.email || "",
-        address: values.address || "",
-        city: values.city || "",
-        state: values.state || "",
-        country: values.country || "",
-        zipCode: values.zipCode || "",
-        gstNumber: values.gstNumber || "",
-        panNumber: values.panNumber || "",
-        notes: values.notes || "",
+      const fd = buildVendorFormData({
+        ...values,
+        zipCode: values.zipCode || values.pincode,
       })
+      const res = (await Request.post("/v1/api/vendors", fd)) as { message?: string }
       await getVendors()
       handleCloseCreateModal()
-      toast.success("Vendor created successfully")
+      toast.success(res?.message || "Vendor saved")
     } catch (error) {
       console.log(error)
       toast.error("Failed to create vendor")
@@ -123,10 +202,28 @@ const Vendors = () => {
     }
   }
 
+  const handleVendorApproval = async (
+    vendorId: string,
+    approvalStatus: "APPROVED" | "REJECTED"
+  ) => {
+    try {
+      const res = (await Request.patch(`/v1/api/vendors/${vendorId}/approval`, {
+        approvalStatus,
+      })) as { message?: string }
+      toast.success(res?.message || "Updated")
+      setActionMenuVendor(null)
+      await getVendors()
+    } catch (error) {
+      console.log(error)
+      toast.error("Failed to update approval")
+    }
+  }
+
   const openEditModal = (vendor: Vendor) => {
     setEditingVendor(vendor)
     editForm.setFieldsValue({
       name: vendor.name,
+      vendorType: vendor.vendorType,
       contactPerson: vendor.contactPerson,
       phone: vendor.phone,
       email: vendor.email,
@@ -137,6 +234,10 @@ const Vendors = () => {
       zipCode: vendor.zipCode,
       gstNumber: vendor.gstNumber,
       panNumber: vendor.panNumber,
+      bankName: vendor.bankName,
+      accountHolderName: vendor.accountHolderName,
+      accountNumber: vendor.accountNumber,
+      ifscCode: vendor.ifscCode,
       notes: vendor.notes,
     })
     setEditModalOpen(true)
@@ -153,27 +254,12 @@ const Vendors = () => {
     if (!editingVendor) return
 
     try {
-      await Request.put(`/v1/api/vendors/${editingVendor.id}`, {
-        name: values.name,
-        contactPerson: values.contactPerson || "",
-        phone: values.phone || "",
-        email: values.email || "",
-        address: values.address || "",
-        city: values.city || "",
-        state: values.state || "",
-        country: values.country || "",
-        zipCode: values.zipCode || "",
-        gstNumber: values.gstNumber || "",
-        panNumber: values.panNumber || "",
-        notes: values.notes || "",
+      const fd = buildVendorFormData({
+        ...values,
+        zipCode: values.zipCode || values.pincode,
       })
-      setVendors((prev) =>
-        prev.map((v) =>
-          v.id === editingVendor.id
-            ? { ...v, ...values }
-            : v
-        )
-      )
+      await Request.put(`/v1/api/vendors/${editingVendor.id}`, fd)
+      await getVendors()
       toast.success("Vendor updated")
       setEditModalOpen(false)
       setEditingVendor(null)
@@ -190,12 +276,17 @@ const Vendors = () => {
 
   // Filter vendors
   const filteredVendors = vendors.filter((vendor) => {
+    const q = searchTerm.toLowerCase()
     const matchesSearch =
       !searchTerm ||
-      vendor.name?.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      vendor.contactPerson?.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      vendor.email?.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      vendor.phone?.toLowerCase().includes(searchTerm.toLowerCase())
+      vendor.name?.toLowerCase().includes(q) ||
+      vendor.contactPerson?.toLowerCase().includes(q) ||
+      vendor.email?.toLowerCase().includes(q) ||
+      vendor.phone?.toLowerCase().includes(q) ||
+      vendor.city?.toLowerCase().includes(q) ||
+      vendor.gstNumber?.toLowerCase().includes(q) ||
+      vendorTypeLabel(vendor.vendorType).toLowerCase().includes(q) ||
+      (vendor.vendorType?.toLowerCase().includes(q) ?? false)
 
     return matchesSearch
   })
@@ -317,9 +408,22 @@ const Vendors = () => {
                   <div className="flex-1 min-w-0">
                     <div className="flex flex-wrap items-start justify-between gap-3">
                       <div className="flex-1 min-w-0">
-                        <h3 className="text-base font-semibold text-gray-900">
-                          {vendor.name}
-                        </h3>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <h3 className="text-base font-semibold text-gray-900">
+                            {vendor.name}
+                          </h3>
+                          {vendor.approvalStatus === "PENDING" && (
+                            <Tag color="gold">Pending approval</Tag>
+                          )}
+                          {vendor.approvalStatus === "REJECTED" && (
+                            <Tag color="red">Rejected</Tag>
+                          )}
+                        </div>
+                        {vendor.vendorType && (
+                          <p className="mt-0.5 text-xs font-medium text-violet-600">
+                            {vendorTypeLabel(vendor.vendorType)}
+                          </p>
+                        )}
                         {vendor.contactPerson && (
                           <p className="mt-1 text-sm text-gray-600">
                             <span className="font-medium">Contact:</span> {vendor.contactPerson}
@@ -338,7 +442,7 @@ const Vendors = () => {
                         {actionMenuVendor === vendor.id && (
                           <>
                             <div className="fixed inset-0 z-10" onClick={() => setActionMenuVendor(null)} />
-                            <div className="absolute right-0 top-9 z-20 w-44 rounded-xl border border-gray-200 bg-white py-2 shadow-xl">
+                            <div className="absolute right-0 top-9 z-20 w-52 rounded-xl border border-gray-200 bg-white py-2 shadow-xl">
                               <button
                                 onClick={() => openViewModal(vendor)}
                                 className="flex w-full items-center gap-3 px-4 py-2.5 text-left text-sm text-gray-700 hover:bg-gray-50"
@@ -346,6 +450,28 @@ const Vendors = () => {
                                 <FiEye size={16} className="text-gray-400" />
                                 View Details
                               </button>
+                              {isAdmin && vendor.approvalStatus === "PENDING" && (
+                                <>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      handleVendorApproval(vendor.id, "APPROVED")
+                                    }
+                                    className="flex w-full items-center gap-3 px-4 py-2.5 text-left text-sm font-medium text-emerald-700 hover:bg-emerald-50"
+                                  >
+                                    Approve vendor
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      handleVendorApproval(vendor.id, "REJECTED")
+                                    }
+                                    className="flex w-full items-center gap-3 px-4 py-2.5 text-left text-sm font-medium text-red-600 hover:bg-red-50"
+                                  >
+                                    Reject vendor
+                                  </button>
+                                </>
+                              )}
                               {canEditVendors && (
                                 <button
                                   onClick={() => openEditModal(vendor)}
@@ -427,7 +553,13 @@ const Vendors = () => {
         footer={null}
         width={800}
       >
-        <Form form={form} layout="vertical" onFinish={handleCreateVendor} className="mt-4">
+        <Form
+          form={form}
+          layout="vertical"
+          onFinish={handleCreateVendor}
+          className="mt-4"
+          initialValues={{ vendorType: "MATERIAL_SUPPLIER" }}
+        >
           <div className="grid grid-cols-2 gap-4">
             <Form.Item
               label="Vendor Name"
@@ -436,6 +568,18 @@ const Vendors = () => {
               className="col-span-2"
             >
               <Input placeholder="Enter vendor/company name" />
+            </Form.Item>
+
+            <Form.Item
+              label="Vendor Type"
+              name="vendorType"
+              rules={[{ required: true, message: "Please select vendor type" }]}
+              className="col-span-2"
+            >
+              <Select
+                placeholder="Select vendor type"
+                options={VENDOR_TYPE_OPTIONS.map((o) => ({ value: o.value, label: o.label }))}
+              />
             </Form.Item>
 
             <Form.Item label="Contact Person" name="contactPerson">
@@ -471,16 +615,80 @@ const Vendors = () => {
               <Input placeholder="Enter country" />
             </Form.Item>
 
-            <Form.Item label="ZIP Code" name="zipCode">
-              <Input placeholder="Enter ZIP code" />
+            <Form.Item label="Pincode" name="zipCode">
+              <Input placeholder="Enter pincode" />
             </Form.Item>
 
-            <Form.Item label="GST Number" name="gstNumber">
+            <Form.Item label="GST Number (optional)" name="gstNumber">
               <Input placeholder="Enter GST number" />
             </Form.Item>
 
-            <Form.Item label="PAN Number" name="panNumber">
+            <Form.Item label="PAN Number (optional)" name="panNumber">
               <Input placeholder="Enter PAN number" />
+            </Form.Item>
+
+            <p className="col-span-2 text-xs font-semibold uppercase tracking-wide text-gray-500">
+              Bank &amp; payment (optional)
+            </p>
+            <Form.Item label="Bank Name" name="bankName">
+              <Input placeholder="Bank name" />
+            </Form.Item>
+            <Form.Item label="Account Holder Name" name="accountHolderName">
+              <Input placeholder="As per bank records" />
+            </Form.Item>
+            <Form.Item label="Account Number" name="accountNumber">
+              <Input placeholder="Account number" />
+            </Form.Item>
+            <Form.Item label="IFSC Code" name="ifscCode">
+              <Input placeholder="IFSC" />
+            </Form.Item>
+
+            <p className="col-span-2 text-xs font-semibold uppercase tracking-wide text-gray-500">
+              Documents (optional) — PDF or image
+            </p>
+            <Form.Item
+              label="GST certificate (PDF or image)"
+              name="gstCertificate"
+              valuePropName="fileList"
+              getValueFromEvent={normFile}
+              className="col-span-2"
+            >
+              <Upload beforeUpload={() => false} maxCount={1} accept={VENDOR_DOC_ACCEPT}>
+                <Button icon={<UploadOutlined />}>Upload file</Button>
+              </Upload>
+            </Form.Item>
+            <Form.Item
+              label="Cancelled cheque (PDF or image)"
+              name="cancelledCheque"
+              valuePropName="fileList"
+              getValueFromEvent={normFile}
+              className="col-span-2"
+            >
+              <Upload beforeUpload={() => false} maxCount={1} accept={VENDOR_DOC_ACCEPT}>
+                <Button icon={<UploadOutlined />}>Upload file</Button>
+              </Upload>
+            </Form.Item>
+            <Form.Item
+              label="Agreement / quotation (PDF or image)"
+              name="agreementQuotation"
+              valuePropName="fileList"
+              getValueFromEvent={normFile}
+              className="col-span-2"
+            >
+              <Upload beforeUpload={() => false} maxCount={1} accept={VENDOR_DOC_ACCEPT}>
+                <Button icon={<UploadOutlined />}>Upload file</Button>
+              </Upload>
+            </Form.Item>
+            <Form.Item
+              label="PAN card (PDF or image)"
+              name="panCard"
+              valuePropName="fileList"
+              getValueFromEvent={normFile}
+              className="col-span-2"
+            >
+              <Upload beforeUpload={() => false} maxCount={1} accept={VENDOR_DOC_ACCEPT}>
+                <Button icon={<UploadOutlined />}>Upload file</Button>
+              </Upload>
             </Form.Item>
 
             <Form.Item label="Notes" name="notes" className="col-span-2">
@@ -530,6 +738,18 @@ const Vendors = () => {
               <Input placeholder="Enter vendor/company name" />
             </Form.Item>
 
+            <Form.Item
+              label="Vendor Type"
+              name="vendorType"
+              rules={[{ required: true, message: "Please select vendor type" }]}
+              className="col-span-2"
+            >
+              <Select
+                placeholder="Select vendor type"
+                options={VENDOR_TYPE_OPTIONS.map((o) => ({ value: o.value, label: o.label }))}
+              />
+            </Form.Item>
+
             <Form.Item label="Contact Person" name="contactPerson">
               <Input placeholder="Enter contact person name" prefix={<FiUser className="text-gray-400" size={14} />} />
             </Form.Item>
@@ -563,16 +783,80 @@ const Vendors = () => {
               <Input placeholder="Enter country" />
             </Form.Item>
 
-            <Form.Item label="ZIP Code" name="zipCode">
-              <Input placeholder="Enter ZIP code" />
+            <Form.Item label="Pincode" name="zipCode">
+              <Input placeholder="Enter pincode" />
             </Form.Item>
 
-            <Form.Item label="GST Number" name="gstNumber">
+            <Form.Item label="GST Number (optional)" name="gstNumber">
               <Input placeholder="Enter GST number" />
             </Form.Item>
 
-            <Form.Item label="PAN Number" name="panNumber">
+            <Form.Item label="PAN Number (optional)" name="panNumber">
               <Input placeholder="Enter PAN number" />
+            </Form.Item>
+
+            <p className="col-span-2 text-xs font-semibold uppercase tracking-wide text-gray-500">
+              Bank &amp; payment (optional)
+            </p>
+            <Form.Item label="Bank Name" name="bankName">
+              <Input placeholder="Bank name" />
+            </Form.Item>
+            <Form.Item label="Account Holder Name" name="accountHolderName">
+              <Input placeholder="As per bank records" />
+            </Form.Item>
+            <Form.Item label="Account Number" name="accountNumber">
+              <Input placeholder="Account number" />
+            </Form.Item>
+            <Form.Item label="IFSC Code" name="ifscCode">
+              <Input placeholder="IFSC" />
+            </Form.Item>
+
+            <p className="col-span-2 text-xs font-semibold uppercase tracking-wide text-gray-500">
+              Documents (optional) — PDF or image. Upload new files to replace existing.
+            </p>
+            <Form.Item
+              label="GST certificate (PDF or image)"
+              name="gstCertificate"
+              valuePropName="fileList"
+              getValueFromEvent={normFile}
+              className="col-span-2"
+            >
+              <Upload beforeUpload={() => false} maxCount={1} accept={VENDOR_DOC_ACCEPT}>
+                <Button icon={<UploadOutlined />}>Upload file</Button>
+              </Upload>
+            </Form.Item>
+            <Form.Item
+              label="Cancelled cheque (PDF or image)"
+              name="cancelledCheque"
+              valuePropName="fileList"
+              getValueFromEvent={normFile}
+              className="col-span-2"
+            >
+              <Upload beforeUpload={() => false} maxCount={1} accept={VENDOR_DOC_ACCEPT}>
+                <Button icon={<UploadOutlined />}>Upload file</Button>
+              </Upload>
+            </Form.Item>
+            <Form.Item
+              label="Agreement / quotation (PDF or image)"
+              name="agreementQuotation"
+              valuePropName="fileList"
+              getValueFromEvent={normFile}
+              className="col-span-2"
+            >
+              <Upload beforeUpload={() => false} maxCount={1} accept={VENDOR_DOC_ACCEPT}>
+                <Button icon={<UploadOutlined />}>Upload file</Button>
+              </Upload>
+            </Form.Item>
+            <Form.Item
+              label="PAN card (PDF or image)"
+              name="panCard"
+              valuePropName="fileList"
+              getValueFromEvent={normFile}
+              className="col-span-2"
+            >
+              <Upload beforeUpload={() => false} maxCount={1} accept={VENDOR_DOC_ACCEPT}>
+                <Button icon={<UploadOutlined />}>Upload file</Button>
+              </Upload>
             </Form.Item>
 
             <Form.Item label="Notes" name="notes" className="col-span-2">
@@ -619,6 +903,30 @@ const Vendors = () => {
             <div className="flex items-start justify-between">
               <div>
                 <h3 className="text-xl font-bold text-gray-900">{viewingVendor.name}</h3>
+                {viewingVendor.vendorType && (
+                  <p className="text-sm text-violet-600 mt-1 font-medium">
+                    {vendorTypeLabel(viewingVendor.vendorType)}
+                  </p>
+                )}
+                {viewingVendor.approvalStatus && (
+                  <div className="mt-2">
+                    <Tag
+                      color={
+                        viewingVendor.approvalStatus === "APPROVED"
+                          ? "green"
+                          : viewingVendor.approvalStatus === "PENDING"
+                            ? "gold"
+                            : "red"
+                      }
+                    >
+                      {viewingVendor.approvalStatus === "PENDING"
+                        ? "Pending admin approval"
+                        : viewingVendor.approvalStatus === "APPROVED"
+                          ? "Approved"
+                          : "Rejected"}
+                    </Tag>
+                  </div>
+                )}
                 {viewingVendor.contactPerson && (
                   <p className="text-sm text-gray-500 mt-1">Contact: {viewingVendor.contactPerson}</p>
                 )}
@@ -681,6 +989,100 @@ const Vendors = () => {
                     </div>
                   )}
                 </div>
+              </div>
+            )}
+
+            {(viewingVendor.bankName ||
+              viewingVendor.accountHolderName ||
+              viewingVendor.accountNumber ||
+              viewingVendor.ifscCode) && (
+              <div className="rounded-lg bg-gray-50 p-4">
+                <h4 className="text-sm font-semibold text-gray-700 mb-3">Bank &amp; payment</h4>
+                <div className="grid grid-cols-2 gap-4 text-sm">
+                  {viewingVendor.bankName && (
+                    <div>
+                      <div className="text-xs text-gray-500">Bank name</div>
+                      <div className="font-medium text-gray-900">{viewingVendor.bankName}</div>
+                    </div>
+                  )}
+                  {viewingVendor.accountHolderName && (
+                    <div>
+                      <div className="text-xs text-gray-500">Account holder</div>
+                      <div className="font-medium text-gray-900">{viewingVendor.accountHolderName}</div>
+                    </div>
+                  )}
+                  {viewingVendor.accountNumber && (
+                    <div>
+                      <div className="text-xs text-gray-500">Account number</div>
+                      <div className="font-medium text-gray-900">{viewingVendor.accountNumber}</div>
+                    </div>
+                  )}
+                  {viewingVendor.ifscCode && (
+                    <div>
+                      <div className="text-xs text-gray-500">IFSC</div>
+                      <div className="font-medium text-gray-900">{viewingVendor.ifscCode}</div>
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {(viewingVendor.gstCertificateUrl ||
+              viewingVendor.cancelledChequeUrl ||
+              viewingVendor.agreementQuotationUrl ||
+              viewingVendor.panCardUrl) && (
+              <div className="rounded-lg bg-gray-50 p-4">
+                <h4 className="text-sm font-semibold text-gray-700 mb-3">Documents</h4>
+                <ul className="space-y-2 text-sm">
+                  {viewingVendor.gstCertificateUrl && (
+                    <li>
+                      <a
+                        href={viewingVendor.gstCertificateUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="text-violet-600 hover:underline"
+                      >
+                        GST certificate
+                      </a>
+                    </li>
+                  )}
+                  {viewingVendor.cancelledChequeUrl && (
+                    <li>
+                      <a
+                        href={viewingVendor.cancelledChequeUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="text-violet-600 hover:underline"
+                      >
+                        Cancelled cheque
+                      </a>
+                    </li>
+                  )}
+                  {viewingVendor.agreementQuotationUrl && (
+                    <li>
+                      <a
+                        href={viewingVendor.agreementQuotationUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="text-violet-600 hover:underline"
+                      >
+                        Agreement / quotation
+                      </a>
+                    </li>
+                  )}
+                  {viewingVendor.panCardUrl && (
+                    <li>
+                      <a
+                        href={viewingVendor.panCardUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="text-violet-600 hover:underline"
+                      >
+                        PAN card (PDF or image)
+                      </a>
+                    </li>
+                  )}
+                </ul>
               </div>
             )}
 

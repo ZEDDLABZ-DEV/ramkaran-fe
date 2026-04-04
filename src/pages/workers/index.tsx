@@ -10,14 +10,86 @@ import {
   Input,
   Select,
   Tooltip,
+  InputNumber,
+  Upload,
 } from 'antd';
 import {
   PlusOutlined,
   EditOutlined,
   DeleteOutlined,
+  UploadOutlined,
 } from '@ant-design/icons';
 import { Request } from '../../utils/Request';
 import { toast } from 'react-hot-toast';
+
+const normFile = (e: any) => {
+  if (Array.isArray(e)) return e;
+  return e?.fileList;
+};
+
+/** Matches backend labour document upload (PDF + images) */
+const LABOUR_DOC_ACCEPT =
+  'image/*,.pdf,application/pdf,.jpg,.jpeg,.png,.gif,.webp,.bmp,.tif,.tiff,.heic,.heif,.avif';
+
+function appendLabourDocFiles(fd: FormData, values: any) {
+  const fields: [string, string][] = [
+    ['aadhaarFront', 'aadhaarFront'],
+    ['aadhaarBack', 'aadhaarBack'],
+    ['panFront', 'panFront'],
+  ];
+  for (const [formKey, apiName] of fields) {
+    const list = values[formKey];
+    const file = list?.[0]?.originFileObj ?? list?.[0];
+    if (file instanceof File) {
+      fd.append(apiName, file);
+    }
+  }
+}
+
+function buildLabourFormData(values: any, isEdit: boolean) {
+  const fd = new FormData();
+  const textKeys = [
+    'name',
+    'address',
+    'phone',
+    'email',
+    'aadhaarNumber',
+    'panNumber',
+    'experience',
+    'gender',
+  ] as const;
+  for (const k of textKeys) {
+    const v = values[k];
+    if (v !== undefined && v !== null && v !== '') {
+      fd.append(k, String(v));
+    }
+  }
+  if (values.age !== undefined && values.age !== null) {
+    fd.append('age', String(values.age));
+  }
+  for (const k of [
+    'rateDayShift',
+    'rateEveningShift',
+    'rateNightShift',
+    'rateLateNightShift',
+  ] as const) {
+    const v = values[k];
+    fd.append(k, v !== undefined && v !== null && v !== '' ? String(v) : '0');
+  }
+  const status =
+    values.status === 'active' || values.status === 'ACTIVE'
+      ? 'ACTIVE'
+      : values.status === 'inactive' || values.status === 'INACTIVE'
+        ? 'INACTIVE'
+        : 'ACTIVE';
+  fd.append('status', status);
+  fd.append('skills', JSON.stringify(values.skills || []));
+  if (isEdit && values.verificationStatus) {
+    fd.append('verificationStatus', String(values.verificationStatus));
+  }
+  appendLabourDocFiles(fd, values);
+  return fd;
+}
 
 const Workers = () => {
   const [workers, setWorkers] = useState<any[]>([]);
@@ -41,11 +113,12 @@ const Workers = () => {
 
   const handleCreateOrUpdate = async (values: any) => {
     try {
+      const fd = buildLabourFormData(values, !!editingWorker);
       if (editingWorker) {
-        await Request.put(`/v1/api/users/labour/${editingWorker.id}`, values);
+        await Request.put(`/v1/api/users/labour/${editingWorker.id}`, fd);
         toast.success('Worker updated successfully');
       } else {
-        await Request.post('/v1/api/users/labour', values);
+        await Request.post('/v1/api/users/labour', fd);
         toast.success('Worker created successfully');
       }
       setIsModalVisible(false);
@@ -88,6 +161,21 @@ const Workers = () => {
       key: 'phone',
     },
     {
+      title: 'Age',
+      dataIndex: 'age',
+      key: 'age',
+      width: 72,
+      render: (a: number | null) => (a != null ? a : '—'),
+    },
+    {
+      title: 'Verification',
+      dataIndex: 'verificationStatus',
+      key: 'verificationStatus',
+      width: 120,
+      render: (v: string) =>
+        v ? <Tag color={v === 'APPROVED' ? 'green' : v === 'PENDING' ? 'gold' : 'red'}>{v}</Tag> : '—',
+    },
+    {
       title: 'Skills',
       dataIndex: 'skills',
       width: 280,
@@ -112,8 +200,14 @@ const Workers = () => {
       title: 'Status',
       key: 'status',
       render: (record: any) => (
-        <Tag color={record.status === 'active' ? 'green' : 'red'}>
-          {record.status?.toUpperCase()}
+        <Tag
+          color={
+            record.status === 'ACTIVE' || record.status === 'active'
+              ? 'green'
+              : 'red'
+          }
+        >
+          {String(record.status || '').toUpperCase()}
         </Tag>
       ),
     },
@@ -127,7 +221,15 @@ const Workers = () => {
             type="link"
             onClick={() => {
               setEditingWorker(record);
-              form.setFieldsValue(record);
+              form.setFieldsValue({
+                ...record,
+                status:
+                  record.status === 'ACTIVE'
+                    ? 'active'
+                    : record.status === 'INACTIVE'
+                      ? 'inactive'
+                      : 'active',
+              });
               setIsModalVisible(true);
             }}
           >
@@ -182,7 +284,7 @@ const Workers = () => {
           setEditingWorker(null);
         }}
         footer={null}
-        width={640}
+        width={720}
 
         styles={{
           body: {
@@ -194,56 +296,196 @@ const Workers = () => {
         style={{ top: 40 }}
       >
         <Form form={form} layout="vertical" onFinish={handleCreateOrUpdate}>
+          <p className="mb-3 text-xs font-semibold uppercase tracking-wide text-gray-500">
+            Basic details
+          </p>
           <Form.Item
-            label="Name"
+            label="Full name"
             name="name"
-            rules={[{ required: true, message: 'Please enter worker name' }]}
+            rules={[{ required: true, message: 'Please enter full name' }]}
           >
-            <Input placeholder="Enter worker name" />
+            <Input placeholder="Enter full name" />
           </Form.Item>
 
           <Form.Item
-            label="Email"
+            label="Address"
+            name="address"
+            rules={[{ required: true, message: 'Please enter address' }]}
+          >
+            <Input.TextArea rows={2} placeholder="Enter complete address" />
+          </Form.Item>
+
+          <div className="grid grid-cols-2 gap-4">
+            <Form.Item
+              label="Age"
+              name="age"
+              rules={[
+                { required: true, message: 'Please enter age' },
+                {
+                  type: 'number',
+                  min: 18,
+                  message: 'Labour must be 18 years or above',
+                },
+              ]}
+            >
+              <InputNumber
+                className="w-full"
+                min={18}
+                placeholder="e.g. 25"
+              />
+            </Form.Item>
+
+            <Form.Item
+              label="Gender"
+              name="gender"
+              rules={[{ required: true, message: 'Please select gender' }]}
+            >
+              <Select placeholder="Select gender">
+                <Select.Option value="Male">Male</Select.Option>
+                <Select.Option value="Female">Female</Select.Option>
+                <Select.Option value="Other">Other</Select.Option>
+              </Select>
+            </Form.Item>
+          </div>
+
+          <Form.Item label="Contact number (optional)" name="phone">
+            <Input placeholder="e.g. 9876543210" />
+          </Form.Item>
+
+          <Form.Item
+            label="Email (optional)"
             name="email"
-            rules={[
-              { required: true, message: 'Please enter email' },
-              { type: 'email', message: 'Please enter a valid email' },
-            ]}
+            rules={[{ type: 'email', message: 'Please enter a valid email' }]}
           >
             <Input placeholder="Enter email" />
           </Form.Item>
 
-          <Form.Item
-            label="Phone"
-            name="phone"
-            rules={[{ required: true, message: 'Please enter phone number' }]}
-          >
-            <Input placeholder="Enter phone number" />
+          <p className="mb-3 mt-6 text-xs font-semibold uppercase tracking-wide text-gray-500">
+            Documents (upload — PDF or image)
+          </p>
+          <Form.Item label="Aadhaar number" name="aadhaarNumber">
+            <Input placeholder="Aadhaar number" />
           </Form.Item>
-
           <Form.Item
-            label="Skills"
-            name="skills"
-            rules={[{ required: true, message: 'Please select skills' }]}
+            label="Aadhaar — front"
+            name="aadhaarFront"
+            valuePropName="fileList"
+            getValueFromEvent={normFile}
           >
+            <Upload beforeUpload={() => false} maxCount={1} accept={LABOUR_DOC_ACCEPT}>
+              <Button icon={<UploadOutlined />}>Upload front</Button>
+            </Upload>
+          </Form.Item>
+          {editingWorker?.aadhaarFrontUrl && (
+            <p className="-mt-2 mb-3 text-xs text-gray-500">
+              Current:{' '}
+              <a
+                href={editingWorker.aadhaarFrontUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="text-blue-600"
+              >
+                open
+              </a>
+            </p>
+          )}
+          <Form.Item
+            label="Aadhaar — back"
+            name="aadhaarBack"
+            valuePropName="fileList"
+            getValueFromEvent={normFile}
+          >
+            <Upload beforeUpload={() => false} maxCount={1} accept={LABOUR_DOC_ACCEPT}>
+              <Button icon={<UploadOutlined />}>Upload back</Button>
+            </Upload>
+          </Form.Item>
+          {editingWorker?.aadhaarBackUrl && (
+            <p className="-mt-2 mb-3 text-xs text-gray-500">
+              Current:{' '}
+              <a
+                href={editingWorker.aadhaarBackUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="text-blue-600"
+              >
+                open
+              </a>
+            </p>
+          )}
+          <Form.Item label="PAN number" name="panNumber">
+            <Input placeholder="PAN number" />
+          </Form.Item>
+          <Form.Item
+            label="PAN card (image/PDF)"
+            name="panFront"
+            valuePropName="fileList"
+            getValueFromEvent={normFile}
+          >
+            <Upload beforeUpload={() => false} maxCount={1} accept={LABOUR_DOC_ACCEPT}>
+              <Button icon={<UploadOutlined />}>Upload PAN</Button>
+            </Upload>
+          </Form.Item>
+          {editingWorker?.panFrontUrl && (
+            <p className="-mt-2 mb-3 text-xs text-gray-500">
+              Current:{' '}
+              <a
+                href={editingWorker.panFrontUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="text-blue-600"
+              >
+                open
+              </a>
+            </p>
+          )}
+          {editingWorker?.panBackUrl && (
+            <p className="-mt-2 mb-3 text-xs text-gray-500">
+              PAN back (optional, API only):{' '}
+              <a
+                href={editingWorker.panBackUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="text-blue-600"
+              >
+                open
+              </a>
+            </p>
+          )}
+
+          <p className="mb-3 mt-6 text-xs font-semibold uppercase tracking-wide text-gray-500">
+            Shift rates (₹)
+          </p>
+          <div className="grid grid-cols-2 gap-4">
+            <Form.Item label="Day (9am–5pm)" name="rateDayShift">
+              <InputNumber className="w-full" min={0} placeholder="0" />
+            </Form.Item>
+            <Form.Item label="Evening (5pm–11pm)" name="rateEveningShift">
+              <InputNumber className="w-full" min={0} placeholder="0" />
+            </Form.Item>
+            <Form.Item label="Night (11pm–1am)" name="rateNightShift">
+              <InputNumber className="w-full" min={0} placeholder="0" />
+            </Form.Item>
+            <Form.Item label="Late night (1am–5am)" name="rateLateNightShift">
+              <InputNumber className="w-full" min={0} placeholder="0" />
+            </Form.Item>
+          </div>
+
+          <Form.Item label="Skills" name="skills">
             <Select
               mode="tags"
-              placeholder="Enter or select skills"
+              placeholder="Enter or select skills (optional)"
               tokenSeparators={[',']}
             />
           </Form.Item>
 
-          <Form.Item
-            label="Experience (years)"
-            name="experience"
-            rules={[{ required: true, message: 'Please enter years of experience' }]}
-          >
-            <Input type="number" placeholder="Enter years of experience" />
+          <Form.Item label="Experience" name="experience">
+            <Input placeholder="e.g. 3 years" />
           </Form.Item>
 
           <Form.Item
             label="Status"
             name="status"
+            initialValue="active"
             rules={[{ required: true, message: 'Please select status' }]}
           >
             <Select placeholder="Select status">
@@ -251,6 +493,16 @@ const Workers = () => {
               <Select.Option value="inactive">Inactive</Select.Option>
             </Select>
           </Form.Item>
+
+          {editingWorker && (
+            <Form.Item label="Verification" name="verificationStatus">
+              <Select placeholder="Verification status">
+                <Select.Option value="PENDING">Pending</Select.Option>
+                <Select.Option value="APPROVED">Approved</Select.Option>
+                <Select.Option value="REJECTED">Rejected</Select.Option>
+              </Select>
+            </Form.Item>
+          )}
 
           <Form.Item>
             <div className="flex justify-end gap-2">

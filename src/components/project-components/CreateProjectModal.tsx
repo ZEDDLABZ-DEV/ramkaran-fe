@@ -17,9 +17,9 @@ interface CreateProjectModalProps {
 
 interface ProjectFormValues {
   name: string;
+  clientName: string;
   description: string;
   managerId: string;
-  teamId: string;
   status: "active" | "pending" | "completed";
   borderColor: "blue" | "orange" | "purple";
   timeline: [Dayjs, Dayjs];
@@ -41,27 +41,21 @@ export const CreateProjectModal = ({
   const [form] = Form.useForm();
 
   const [managerOptions, setManagerOptions] = useState<any[]>([]);
-  const [teamOptions, setTeamOptions] = useState<any[]>([]);
 
   const getManagerOptions = async () => {
     const res = await Request.get("/v1/api/users/list/managers");
     setManagerOptions(res.data);
   };
 
-  const getTeamOptions = async () => {
-    const res = await Request.get("/v1/api/teams/all");
-    setTeamOptions(res.data);
-  };
-
   const handleSubmit = (values: ProjectFormValues) => {
     console.log(values);
     const payload = {
       name: values.name,
+      clientName: values.clientName,
       description: values.description,
       managerId: values.managerId,
       startDate: values.timeline[0],
       endDate: values.timeline[1],
-      teamId: values.teamId,
       budget: values.budget,
       location: values.location,
     };
@@ -76,7 +70,6 @@ export const CreateProjectModal = ({
 
   useEffect(() => {
     getManagerOptions();
-    getTeamOptions();
   }, []);
 
   return (
@@ -116,6 +109,14 @@ export const CreateProjectModal = ({
           </Form.Item>
 
           <Form.Item
+            name="clientName"
+            label="Client Name"
+            rules={[{ required: true, message: "Please enter client name!" }]}
+          >
+            <Input placeholder="Enter client name" size="large" />
+          </Form.Item>
+
+          <Form.Item
             name="description"
             label="Project Description"
             rules={[
@@ -131,45 +132,24 @@ export const CreateProjectModal = ({
           </Form.Item>
 
           <SectionLabel text="Assignments" />
-          <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-            <Form.Item
-              name="managerId"
-              label="Manager Name"
-              rules={[{ required: true, message: "Please select a manager!" }]}
+          <Form.Item
+            name="managerId"
+            label="Manager Name"
+            rules={[{ required: true, message: "Please select a manager!" }]}
+          >
+            <Select
+              size="large"
+              placeholder="Select manager"
+              showSearch
+              allowClear
             >
-              <Select
-                size="large"
-                placeholder="Select manager"
-                showSearch
-                allowClear
-              >
-                {managerOptions.map((manager) => (
-                  <Option key={manager.id} value={manager.id}>
-                    {manager.name}
-                  </Option>
-                ))}
-              </Select>
-            </Form.Item>
-
-            <Form.Item
-              name="teamId"
-              label="Team"
-              rules={[{ required: true, message: "Please select a team!" }]}
-            >
-              <Select
-                size="large"
-                placeholder="Select team"
-                showSearch
-                allowClear
-              >
-                {teamOptions.map((team) => (
-                  <Option key={team.id} value={team.id}>
-                    {team.name}
-                  </Option>
-                ))}
-              </Select>
-            </Form.Item>
-          </div>
+              {managerOptions.map((manager) => (
+                <Option key={manager.id} value={manager.id}>
+                  {manager.name}
+                </Option>
+              ))}
+            </Select>
+          </Form.Item>
 
           <SectionLabel text="Status & Appearance" />
           <div className="grid grid-cols-1 gap-4 md:grid-cols-2">

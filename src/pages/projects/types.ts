@@ -14,6 +14,7 @@ export interface Project {
   manager: string
   managerId?: string
   managerAvatar: string
+  clientName?: string
   teamId?: string
   teamName?: string
   status: "active" | "pending" | "completed"
