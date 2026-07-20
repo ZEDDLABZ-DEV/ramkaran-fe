@@ -28,6 +28,11 @@ import {
   FiMapPin,
   FiFileText,
   FiEye,
+  FiSettings,
+  FiTag,
+  FiClock,
+  FiCheck,
+  FiX,
 } from "react-icons/fi"
 import { HiOutlineOfficeBuilding } from "react-icons/hi"
 import { UploadOutlined } from "@ant-design/icons"
@@ -88,18 +93,36 @@ function buildVendorFormData(values: any) {
   return fd
 }
 
-/** Matches Prisma `VendorType` — Add Vendor wizard (mobile) */
-const VENDOR_TYPE_OPTIONS = [
+/** Fallback matching Prisma `VendorType` — used until the types API responds */
+const DEFAULT_VENDOR_TYPE_OPTIONS = [
   { value: "MATERIAL_SUPPLIER", label: "Material Supplier" },
   { value: "LABOR_CONTRACTOR", label: "Labor Contractor" },
   { value: "SERVICE_PROVIDER", label: "Service Provider" },
   { value: "EQUIPMENT_RENTAL", label: "Equipment Rental" },
   { value: "TRANSPORTER", label: "Transporter" },
-] as const
+]
 
-function vendorTypeLabel(t?: string) {
-  if (!t) return ""
-  return VENDOR_TYPE_OPTIONS.find((o) => o.value === t)?.label ?? t
+interface VendorTypeOption {
+  value: string
+  label: string
+}
+
+/** "ELECTRICAL_CONTRACTOR" -> "Electrical Contractor" */
+function prettifyTypeName(name: string) {
+  return name
+    .split(/[_\s]+/)
+    .filter(Boolean)
+    .map((w) => w.charAt(0).toUpperCase() + w.slice(1).toLowerCase())
+    .join(" ")
+}
+
+/** "Electrical Contractor" -> "ELECTRICAL_CONTRACTOR" (backend name format) */
+function normalizeTypeName(label: string) {
+  return label
+    .trim()
+    .toUpperCase()
+    .replace(/[^A-Z0-9]+/g, "_")
+    .replace(/^_+|_+$/g, "")
 }
 
 interface Vendor {
@@ -145,6 +168,7 @@ const Vendors = () => {
 
   // Actions
   const [actionMenuVendor, setActionMenuVendor] = useState<string | null>(null)
+  const [approvingVendorId, setApprovingVendorId] = useState<string | null>(null)
   const [editModalOpen, setEditModalOpen] = useState(false)
   const [editingVendor, setEditingVendor] = useState<Vendor | null>(null)
   const [editForm] = Form.useForm()
@@ -152,6 +176,62 @@ const Vendors = () => {
   // View details
   const [viewModalOpen, setViewModalOpen] = useState(false)
   const [viewingVendor, setViewingVendor] = useState<Vendor | null>(null)
+
+  // Vendor types (admin-managed catalogue)
+  const [vendorTypeOptions, setVendorTypeOptions] = useState<VendorTypeOption[]>(
+    DEFAULT_VENDOR_TYPE_OPTIONS
+  )
+  const [typesModalOpen, setTypesModalOpen] = useState(false)
+  const [typesLoading, setTypesLoading] = useState(false)
+  const [typeSaving, setTypeSaving] = useState(false)
+  const [typeForm] = Form.useForm()
+
+  const vendorTypeLabel = (t?: string) => {
+    if (!t) return ""
+    return vendorTypeOptions.find((o) => o.value === t)?.label ?? prettifyTypeName(t)
+  }
+
+  const getVendorTypes = async () => {
+    setTypesLoading(true)
+    try {
+      const res: any = await Request.get("/v1/api/vendors/types")
+      const rows = Array.isArray(res?.data) ? res.data : Array.isArray(res) ? res : []
+      const options = rows
+        .map((t: any) => {
+          const value = t?.name ?? (typeof t === "string" ? t : "")
+          return {
+            value,
+            label: t?.description || prettifyTypeName(value),
+          }
+        })
+        .filter((o: VendorTypeOption) => o.value)
+      if (options.length) setVendorTypeOptions(options)
+    } catch (error) {
+      // Keep the default options if the catalogue can't be loaded.
+      console.log(error)
+    } finally {
+      setTypesLoading(false)
+    }
+  }
+
+  const handleAddVendorType = async (values: any) => {
+    try {
+      setTypeSaving(true)
+      const name = normalizeTypeName(values.name)
+      const res = (await Request.post("/v1/api/vendors/types", {
+        name,
+        description: values.description?.trim() || prettifyTypeName(name),
+      })) as { message?: string }
+      toast.success(res?.message || "Vendor type added")
+      typeForm.resetFields()
+      await getVendorTypes()
+    } catch (error: any) {
+      console.log(error)
+      toast.error(error?.response?.data?.message || "Failed to add vendor type")
+    } finally {
+      setTypeSaving(false)
+    }
+  }
 
   const handleCloseCreateModal = () => {
     setCreateModalOpen(false)
@@ -207,15 +287,25 @@ const Vendors = () => {
     approvalStatus: "APPROVED" | "REJECTED"
   ) => {
     try {
+      setApprovingVendorId(vendorId)
       const res = (await Request.patch(`/v1/api/vendors/${vendorId}/approval`, {
         approvalStatus,
       })) as { message?: string }
-      toast.success(res?.message || "Updated")
+      toast.success(
+        res?.message ||
+          (approvalStatus === "APPROVED" ? "Vendor approved" : "Vendor rejected")
+      )
       setActionMenuVendor(null)
+      // Keep the open details modal in sync with the new status.
+      setViewingVendor((prev) =>
+        prev && prev.id === vendorId ? { ...prev, approvalStatus } : prev
+      )
       await getVendors()
-    } catch (error) {
+    } catch (error: any) {
       console.log(error)
-      toast.error("Failed to update approval")
+      toast.error(error?.response?.data?.message || "Failed to update approval")
+    } finally {
+      setApprovingVendorId(null)
     }
   }
 
@@ -272,6 +362,8 @@ const Vendors = () => {
 
   useEffect(() => {
     getVendors()
+    getVendorTypes()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
   // Filter vendors
@@ -290,6 +382,8 @@ const Vendors = () => {
 
     return matchesSearch
   })
+
+  const pendingCount = vendors.filter((v) => v.approvalStatus === "PENDING").length
 
   const canCreateVendors = permissions.find((p: any) => p.name === "create_vendors") || permissions.find((p: any) => p.name === "view_users")
   const canEditVendors = permissions.find((p: any) => p.name === "edit_vendors") || permissions.find((p: any) => p.name === "view_users")
@@ -311,15 +405,26 @@ const Vendors = () => {
               </div>
             </div>
 
-            {canCreateVendors && (
-              <button
-                onClick={() => setCreateModalOpen(true)}
-                className="inline-flex items-center gap-2 rounded-lg bg-slate-900 px-4 py-2.5 text-sm font-medium text-white transition-colors hover:bg-slate-800"
-              >
-                <FiPlus size={18} />
-                Add Vendor
-              </button>
-            )}
+            <div className="flex flex-wrap items-center gap-3">
+              {isAdmin && (
+                <button
+                  onClick={() => setTypesModalOpen(true)}
+                  className="inline-flex items-center gap-2 rounded-lg border border-gray-200 bg-white px-4 py-2.5 text-sm font-medium text-gray-700 transition-colors hover:bg-gray-50"
+                >
+                  <FiSettings size={18} />
+                  Vendor Types
+                </button>
+              )}
+              {canCreateVendors && (
+                <button
+                  onClick={() => setCreateModalOpen(true)}
+                  className="inline-flex items-center gap-2 rounded-lg bg-slate-900 px-4 py-2.5 text-sm font-medium text-white transition-colors hover:bg-slate-800"
+                >
+                  <FiPlus size={18} />
+                  Add Vendor
+                </button>
+              )}
+            </div>
           </div>
         </div>
 
@@ -333,6 +438,17 @@ const Vendors = () => {
               <div>
                 <p className="text-2xl font-bold text-gray-900">{vendors.length}</p>
                 <p className="text-xs text-gray-500">Total Vendors</p>
+              </div>
+            </div>
+          </div>
+          <div className="rounded-xl border border-gray-200 bg-white p-4 shadow-sm">
+            <div className="flex items-center gap-3">
+              <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-amber-50">
+                <FiClock className="text-amber-600" size={20} />
+              </div>
+              <div>
+                <p className="text-2xl font-bold text-gray-900">{pendingCount}</p>
+                <p className="text-xs text-gray-500">Pending Approval</p>
               </div>
             </div>
           </div>
@@ -531,6 +647,26 @@ const Vendors = () => {
 
                 {/* Vendor Footer */}
                 <div className="flex flex-wrap items-center justify-end gap-2 border-t border-gray-100 bg-gray-50/50 px-4 py-3">
+                  {isAdmin && vendor.approvalStatus === "PENDING" && (
+                    <>
+                      <button
+                        onClick={() => handleVendorApproval(vendor.id, "APPROVED")}
+                        disabled={approvingVendorId === vendor.id}
+                        className="flex items-center gap-2 rounded-lg bg-emerald-600 px-3 py-1.5 text-sm font-medium text-white transition-colors hover:bg-emerald-700 disabled:opacity-50"
+                      >
+                        <FiCheck size={14} />
+                        {approvingVendorId === vendor.id ? "Updating..." : "Approve"}
+                      </button>
+                      <button
+                        onClick={() => handleVendorApproval(vendor.id, "REJECTED")}
+                        disabled={approvingVendorId === vendor.id}
+                        className="flex items-center gap-2 rounded-lg border border-red-200 bg-white px-3 py-1.5 text-sm font-medium text-red-600 transition-colors hover:bg-red-50 disabled:opacity-50"
+                      >
+                        <FiX size={14} />
+                        Reject
+                      </button>
+                    </>
+                  )}
                   <button
                     onClick={() => openViewModal(vendor)}
                     className="flex items-center gap-2 rounded-lg border border-gray-200 bg-white px-3 py-1.5 text-sm font-medium text-gray-700 transition-colors hover:bg-gray-50"
@@ -558,7 +694,6 @@ const Vendors = () => {
           layout="vertical"
           onFinish={handleCreateVendor}
           className="mt-4"
-          initialValues={{ vendorType: "MATERIAL_SUPPLIER" }}
         >
           <div className="grid grid-cols-2 gap-4">
             <Form.Item
@@ -578,7 +713,8 @@ const Vendors = () => {
             >
               <Select
                 placeholder="Select vendor type"
-                options={VENDOR_TYPE_OPTIONS.map((o) => ({ value: o.value, label: o.label }))}
+                loading={typesLoading}
+                options={vendorTypeOptions}
               />
             </Form.Item>
 
@@ -746,7 +882,8 @@ const Vendors = () => {
             >
               <Select
                 placeholder="Select vendor type"
-                options={VENDOR_TYPE_OPTIONS.map((o) => ({ value: o.value, label: o.label }))}
+                loading={typesLoading}
+                options={vendorTypeOptions}
               />
             </Form.Item>
 
@@ -1098,7 +1235,27 @@ const Vendors = () => {
             )}
 
             {/* Actions */}
-            <div className="flex justify-end gap-3 pt-2 border-t border-gray-200">
+            <div className="flex flex-wrap justify-end gap-3 pt-2 border-t border-gray-200">
+              {isAdmin && viewingVendor.approvalStatus === "PENDING" && (
+                <>
+                  <button
+                    onClick={() => handleVendorApproval(viewingVendor.id, "APPROVED")}
+                    disabled={approvingVendorId === viewingVendor.id}
+                    className="inline-flex items-center gap-2 rounded-lg bg-emerald-600 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-emerald-700 disabled:opacity-50"
+                  >
+                    <FiCheck size={16} />
+                    {approvingVendorId === viewingVendor.id ? "Updating..." : "Approve"}
+                  </button>
+                  <button
+                    onClick={() => handleVendorApproval(viewingVendor.id, "REJECTED")}
+                    disabled={approvingVendorId === viewingVendor.id}
+                    className="inline-flex items-center gap-2 rounded-lg border border-red-200 px-4 py-2 text-sm font-medium text-red-600 transition-colors hover:bg-red-50 disabled:opacity-50"
+                  >
+                    <FiX size={16} />
+                    Reject
+                  </button>
+                </>
+              )}
               <button
                 onClick={() => {
                   setViewModalOpen(false)
@@ -1123,6 +1280,72 @@ const Vendors = () => {
             </div>
           </div>
         )}
+      </Modal>
+
+      {/* Manage Vendor Types Modal (admin only) */}
+      <Modal
+        title="Vendor Types"
+        open={typesModalOpen}
+        onCancel={() => {
+          setTypesModalOpen(false)
+          typeForm.resetFields()
+        }}
+        footer={null}
+        width={520}
+      >
+        <div className="mt-4 space-y-6">
+          <Form form={typeForm} layout="vertical" onFinish={handleAddVendorType}>
+            <Form.Item
+              label="Type name"
+              name="name"
+              rules={[{ required: true, message: "Please enter a type name" }]}
+              extra='Saved in uppercase with underscores, e.g. "Electrical Contractor" becomes ELECTRICAL_CONTRACTOR'
+            >
+              <Input placeholder="e.g. Electrical Contractor" />
+            </Form.Item>
+            <Form.Item label="Description (optional)" name="description">
+              <Input placeholder="e.g. Electrical Contractor" />
+            </Form.Item>
+            <div className="flex justify-end">
+              <button
+                type="submit"
+                disabled={typeSaving}
+                className="inline-flex items-center gap-2 rounded-lg bg-slate-900 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-slate-800 disabled:opacity-50"
+              >
+                <FiPlus size={16} />
+                {typeSaving ? "Adding..." : "Add Type"}
+              </button>
+            </div>
+          </Form>
+
+          <div>
+            <h4 className="mb-3 text-sm font-semibold text-gray-700">
+              Existing types ({vendorTypeOptions.length})
+            </h4>
+            {typesLoading ? (
+              <Skeleton active paragraph={{ rows: 3 }} />
+            ) : vendorTypeOptions.length === 0 ? (
+              <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="No vendor types yet" />
+            ) : (
+              <ul className="max-h-64 space-y-2 overflow-y-auto pr-1">
+                {vendorTypeOptions.map((type) => (
+                  <li
+                    key={type.value}
+                    className="flex items-center gap-3 rounded-lg border border-gray-100 bg-gray-50 px-3 py-2"
+                  >
+                    <FiTag size={14} className="shrink-0 text-violet-500" />
+                    <div className="min-w-0">
+                      <p className="m-0 truncate text-sm font-medium text-gray-900">
+                        {type.label}
+                      </p>
+                      <p className="m-0 truncate text-xs text-gray-500">{type.value}</p>
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        </div>
       </Modal>
     </ParentLayout>
   )

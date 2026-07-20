@@ -4,6 +4,7 @@ import { ParentLayout } from '../../layout/ParentLayout';
 import {
   Button,
   Table,
+  Tabs,
   Tag,
   Modal,
   Form,
@@ -13,12 +14,14 @@ import {
   InputNumber,
   Upload,
 } from 'antd';
+import { AdvancesSection } from '../../components/labour-components';
 import {
   PlusOutlined,
   EditOutlined,
   DeleteOutlined,
   UploadOutlined,
 } from '@ant-design/icons';
+import { useNavigate } from 'react-router-dom';
 import { Request } from '../../utils/Request';
 import { toast } from 'react-hot-toast';
 
@@ -91,44 +94,45 @@ function buildLabourFormData(values: any, isEdit: boolean) {
   return fd;
 }
 
-const Workers = () => {
-  const [workers, setWorkers] = useState<any[]>([]);
+const Labour = () => {
+  const [labours, setLabours] = useState<any[]>([]);
   const [loading, setLoading] = useState(false);
   const [isModalVisible, setIsModalVisible] = useState(false);
-  const [editingWorker, setEditingWorker] = useState<any>(null);
+  const [editingLabour, setEditingLabour] = useState<any>(null);
   const [form] = Form.useForm();
+  const navigate = useNavigate();
 
-  const getWorkers = async () => {
+  const getLabours = async () => {
     setLoading(true);
     try {
       const response = await Request.get('/v1/api/users/list/labours');
-      setWorkers(response.data);
+      setLabours(response.data);
       setLoading(false);
     } catch (error) {
       console.log(error);
       setLoading(false);
-      toast.error('Failed to get workers');
+      toast.error('Failed to get labours');
     }
   };
 
   const handleCreateOrUpdate = async (values: any) => {
     try {
-      const fd = buildLabourFormData(values, !!editingWorker);
-      if (editingWorker) {
-        await Request.put(`/v1/api/users/labour/${editingWorker.id}`, fd);
-        toast.success('Worker updated successfully');
+      const fd = buildLabourFormData(values, !!editingLabour);
+      if (editingLabour) {
+        await Request.put(`/v1/api/users/labour/${editingLabour.id}`, fd);
+        toast.success('Labour updated successfully');
       } else {
         await Request.post('/v1/api/users/labour', fd);
-        toast.success('Worker created successfully');
+        toast.success('Labour created successfully');
       }
       setIsModalVisible(false);
       form.resetFields();
-      setEditingWorker(null);
-      getWorkers();
+      setEditingLabour(null);
+      getLabours();
     } catch (error) {
       console.log(error);
       toast.error(
-        editingWorker ? 'Failed to update worker' : 'Failed to create worker'
+        editingLabour ? 'Failed to update labour' : 'Failed to create labour'
       );
     }
   };
@@ -136,11 +140,11 @@ const Workers = () => {
   const handleDelete = async (id: string) => {
     try {
       await Request.delete(`/v1/api/workers/${id}`);
-      toast.success('Worker deleted successfully');
-      getWorkers();
+      toast.success('Labour deleted successfully');
+      getLabours();
     } catch (error) {
       console.log(error);
-      toast.error('Failed to delete worker');
+      toast.error('Failed to delete labour');
     }
   };
 
@@ -149,6 +153,14 @@ const Workers = () => {
       title: 'Name',
       dataIndex: 'name',
       key: 'name',
+      render: (name: string, record: any) => (
+        <span
+          className="cursor-pointer font-medium text-blue-600 hover:underline"
+          onClick={() => navigate(`/labour/${record.id}`)}
+        >
+          {name}
+        </span>
+      ),
     },
     {
       title: 'Email',
@@ -220,7 +232,7 @@ const Workers = () => {
           <Button
             type="link"
             onClick={() => {
-              setEditingWorker(record);
+              setEditingLabour(record);
               form.setFieldsValue({
                 ...record,
                 status:
@@ -233,12 +245,12 @@ const Workers = () => {
               setIsModalVisible(true);
             }}
           >
-            <Tooltip title="Edit Worker">
+            <Tooltip title="Edit Labour">
               <EditOutlined className="text-lg" />
             </Tooltip>
           </Button>
           <Button type="link" danger onClick={() => handleDelete(record.id)}>
-            <Tooltip title="Delete Worker">
+            <Tooltip title="Delete Labour">
               <DeleteOutlined className="text-lg" />
             </Tooltip>
           </Button>
@@ -248,40 +260,52 @@ const Workers = () => {
   ];
 
   useEffect(() => {
-    getWorkers();
+    getLabours();
   }, []);
 
-  return (
-    <ParentLayout title="Workers">
+  const labourListTab = (
+    <>
       <div className="flex justify-end mb-4">
         <Button
           type="primary"
           className="bg-[#4B5563]! hover:bg-gray-400!"
           onClick={() => {
-            setEditingWorker(null);
+            setEditingLabour(null);
             form.resetFields();
             setIsModalVisible(true);
           }}
         >
           <PlusOutlined />
-          Add Worker
+          Add Labour
         </Button>
       </div>
       <Table
         loading={loading}
-        dataSource={workers}
+        dataSource={labours}
         columns={columns}
         pagination={false}
         rowKey="id"
       />
+    </>
+  );
+
+  return (
+    <ParentLayout title="Labour">
+      <Tabs
+        defaultActiveKey="labours"
+        items={[
+          { key: 'labours', label: 'Labours', children: labourListTab },
+          { key: 'advances', label: 'Advances', children: <AdvancesSection /> },
+        ]}
+      />
 
       <Modal
-        title={editingWorker ? 'Edit Worker' : 'Add Worker'}
+        title={editingLabour ? 'Edit Labour' : 'Add Labour'}
         open={isModalVisible}
         onCancel={() => {
           setIsModalVisible(false);
           form.resetFields();
-          setEditingWorker(null);
+          setEditingLabour(null);
         }}
         footer={null}
         width={720}
@@ -376,11 +400,11 @@ const Workers = () => {
               <Button icon={<UploadOutlined />}>Upload front</Button>
             </Upload>
           </Form.Item>
-          {editingWorker?.aadhaarFrontUrl && (
+          {editingLabour?.aadhaarFrontUrl && (
             <p className="-mt-2 mb-3 text-xs text-gray-500">
               Current:{' '}
               <a
-                href={editingWorker.aadhaarFrontUrl}
+                href={editingLabour.aadhaarFrontUrl}
                 target="_blank"
                 rel="noopener noreferrer"
                 className="text-blue-600"
@@ -399,11 +423,11 @@ const Workers = () => {
               <Button icon={<UploadOutlined />}>Upload back</Button>
             </Upload>
           </Form.Item>
-          {editingWorker?.aadhaarBackUrl && (
+          {editingLabour?.aadhaarBackUrl && (
             <p className="-mt-2 mb-3 text-xs text-gray-500">
               Current:{' '}
               <a
-                href={editingWorker.aadhaarBackUrl}
+                href={editingLabour.aadhaarBackUrl}
                 target="_blank"
                 rel="noopener noreferrer"
                 className="text-blue-600"
@@ -425,11 +449,11 @@ const Workers = () => {
               <Button icon={<UploadOutlined />}>Upload PAN</Button>
             </Upload>
           </Form.Item>
-          {editingWorker?.panFrontUrl && (
+          {editingLabour?.panFrontUrl && (
             <p className="-mt-2 mb-3 text-xs text-gray-500">
               Current:{' '}
               <a
-                href={editingWorker.panFrontUrl}
+                href={editingLabour.panFrontUrl}
                 target="_blank"
                 rel="noopener noreferrer"
                 className="text-blue-600"
@@ -438,11 +462,11 @@ const Workers = () => {
               </a>
             </p>
           )}
-          {editingWorker?.panBackUrl && (
+          {editingLabour?.panBackUrl && (
             <p className="-mt-2 mb-3 text-xs text-gray-500">
               PAN back (optional, API only):{' '}
               <a
-                href={editingWorker.panBackUrl}
+                href={editingLabour.panBackUrl}
                 target="_blank"
                 rel="noopener noreferrer"
                 className="text-blue-600"
@@ -494,7 +518,7 @@ const Workers = () => {
             </Select>
           </Form.Item>
 
-          {editingWorker && (
+          {editingLabour && (
             <Form.Item label="Verification" name="verificationStatus">
               <Select placeholder="Verification status">
                 <Select.Option value="PENDING">Pending</Select.Option>
@@ -510,13 +534,13 @@ const Workers = () => {
                 onClick={() => {
                   setIsModalVisible(false);
                   form.resetFields();
-                  setEditingWorker(null);
+                  setEditingLabour(null);
                 }}
               >
                 Cancel
               </Button>
               <Button type="primary" htmlType="submit">
-                {editingWorker ? 'Update' : 'Create'}
+                {editingLabour ? 'Update' : 'Create'}
               </Button>
             </div>
           </Form.Item>
@@ -526,4 +550,4 @@ const Workers = () => {
   );
 };
 
-export { Workers };
+export { Labour };

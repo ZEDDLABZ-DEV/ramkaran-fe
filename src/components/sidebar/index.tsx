@@ -4,7 +4,7 @@
 import { useContext, useEffect, useState } from 'react';
 import { Tooltip } from 'antd';
 import rkLogo from '../../assets/rklogo.jpeg';
-import { BiChevronLeft, BiChevronRight } from 'react-icons/bi';
+import { BiChevronDown, BiChevronLeft, BiChevronRight, BiChevronUp } from 'react-icons/bi';
 import { GrSettingsOption, GrUserWorker } from 'react-icons/gr';
 import { GoProjectRoadmap, GoTasklist } from 'react-icons/go';
 import { GiRobotLeg, GiTeamIdea } from 'react-icons/gi';
@@ -14,17 +14,24 @@ import { HiOutlineFolderOpen } from 'react-icons/hi';
 // import { LuClipboardList } from 'react-icons/lu';
 import { CgLogOut, CgUser } from 'react-icons/cg';
 import { TbDashboard } from 'react-icons/tb';
-import { TbWallet } from 'react-icons/tb';
+import { TbWallet, TbBook, TbCalendarTime, TbCalendarCheck, TbReportAnalytics, TbCoinRupee } from 'react-icons/tb';
 // import { FaInstagram } from 'react-icons/fa';
 import { useNavigate } from 'react-router-dom';
 import { AuthContext } from '../../context/AuthContext';
 import './index.css';
+
+interface MenuChild {
+  name: string
+  icon: React.ReactElement
+  path: string
+}
 
 const Sidebar = () => {
   const [sidebarOpen, setSidebarOpen] = useState<boolean>(true);
   const { activeMenuKey, setActiveMenuKey, logout, permissions = [] } = useContext(AuthContext) as any;
   const navigate = useNavigate();
   const [allowedMenuItems, setAllowedMenuItems] = useState<any[]>([]);
+  const [openGroups, setOpenGroups] = useState<string[]>([]);
 
   const menuItems: Array<{
     name: string
@@ -32,18 +39,31 @@ const Sidebar = () => {
     path: string
     permission?: string | string[]
     onClick?: () => void
+    children?: MenuChild[]
   }> = [
     { name: 'Dashboard', icon: <TbDashboard size={20} />, path: '/' },
     { name: 'Projects', icon: <GoProjectRoadmap size={20} />, path: '/projects', permission: 'view_projects' },
     { name: 'Team', icon: <GiTeamIdea size={20} />, path: '/teams', permission: 'view_teams' },
     { name: 'Tasks', icon: <GoTasklist size={20} />, path: '/tasks', permission: 'view_tasks' },
     { name: 'Users', icon: <CgUser size={20} />, path: '/users', permission: 'view_users' },
-    { name: 'Workers', icon: <GrUserWorker size={20} />, path: '/workers', permission: 'view_users' },
+    { name: 'Labour', icon: <GrUserWorker size={20} />, path: '/labour', permission: 'view_users' },
     { name: 'Vendors', icon: <GrUserWorker size={20} />, path: '/vendors', permission: 'view_users' },
     // { name: 'BOQ Upload', icon: <HiOutlineDocumentText size={20} />, path: '/boq', permission: 'view_projects' },
     // { name: 'Material Requests', icon: <MdOutlineRequestPage size={20} />, path: '/material-requests', permission: 'view_projects' },
     { name: 'File Manager', icon: <HiOutlineFolderOpen size={20} />, path: '/file-manager', permission: 'view_projects' },
     { name: 'Budget Tracker', icon: <TbWallet size={20} />, path: '/budget-tracker' },
+    { name: 'Books', icon: <TbBook size={20} />, path: '/books' },
+    {
+      name: 'Attendance',
+      icon: <TbCalendarTime size={20} />,
+      path: '/admin/attendance',
+      permission: 'view_users',
+      children: [
+        { name: 'View Attendance', icon: <TbCalendarCheck size={20} />, path: '/admin/attendance' },
+        { name: 'Attendance Report', icon: <TbReportAnalytics size={20} />, path: '/admin/attendance/report' },
+        { name: 'Salary Calculation', icon: <TbCoinRupee size={20} />, path: '/admin/attendance/salary' },
+      ],
+    },
     // { name: 'Purchase Orders', icon: <LuClipboardList size={20} />, path: '/purchase-orders', permission: 'view_projects' },
     // { name: "GRN", icon: <HiOutlineDocumentText size={20} />, path: '/grn', permission: ['view_projects', 'view_purchase_orders'] },
     { name: 'Roles & Permissions', icon: <GiRobotLeg size={20} />, path: '/roles-permissions', permission: 'manage_roles' },
@@ -65,6 +85,12 @@ const Sidebar = () => {
   const handleClick = (path: string, name: string) => {
     navigate(path);
     setActiveMenuKey(name);
+  }
+
+  const toggleGroup = (name: string) => {
+    setOpenGroups((groups) =>
+      groups.includes(name) ? groups.filter((g) => g !== name) : [...groups, name]
+    );
   }
 
   return (
@@ -95,7 +121,64 @@ const Sidebar = () => {
 
       </div>
       <nav className={`flex-1 mt-4 space-y-2 overflow-y-auto ${sidebarOpen ? 'px-6' : 'px-2 flex flex-col items-center'}`}>
-        {allowedMenuItems.map(({ name, icon, path, onClick }) => {
+        {allowedMenuItems.map(({ name, icon, path, onClick, children }) => {
+          // Section with sub-items (e.g. Attendance): collapsible when the
+          // sidebar is open, flattened to icon buttons when collapsed.
+          if (children?.length) {
+            if (!sidebarOpen) {
+              return (children as MenuChild[]).map((child) => (
+                <Tooltip key={child.name} title={child.name} placement="right">
+                  <div className="w-full">
+                    <button
+                      onClick={() => handleClick(child.path, child.name)}
+                      className={`flex items-center text-sm! w-full py-3 rounded-lg transition-all duration-200 font-medium text-left hover:bg-[#F3F4F6] justify-center px-0 ${activeMenuKey === child.name
+                        ? 'bg-[#F3F4F6] text-black scale-[1.02]'
+                        : 'text-[#1F2937]'
+                        }`}
+                    >
+                      {child.icon}
+                    </button>
+                  </div>
+                </Tooltip>
+              ));
+            }
+
+            const isGroupOpen = openGroups.includes(name);
+            const isChildActive = (children as MenuChild[]).some((c) => c.name === activeMenuKey);
+            return (
+              <div key={name}>
+                <button
+                  onClick={() => toggleGroup(name)}
+                  className={`flex items-center text-sm! w-full py-3 rounded-lg transition-all duration-200 font-medium text-left hover:bg-[#F3F4F6] gap-2 px-2 justify-start ${isChildActive && !isGroupOpen
+                    ? 'bg-[#F3F4F6] text-black'
+                    : 'text-[#1F2937]'
+                    }`}
+                >
+                  {icon}
+                  <span className="flex-1">{name}</span>
+                  {isGroupOpen ? <BiChevronUp size={18} /> : <BiChevronDown size={18} />}
+                </button>
+                {isGroupOpen && (
+                  <div className="mt-1 space-y-1 pl-4">
+                    {(children as MenuChild[]).map((child) => (
+                      <button
+                        key={child.name}
+                        onClick={() => handleClick(child.path, child.name)}
+                        className={`flex items-center text-sm! w-full py-2.5 rounded-lg transition-all duration-200 font-medium text-left hover:bg-[#F3F4F6] gap-2 px-2 justify-start ${activeMenuKey === child.name
+                          ? 'bg-[#F3F4F6] text-black scale-[1.02]'
+                          : 'text-[#1F2937]'
+                          }`}
+                      >
+                        {child.icon}
+                        <span>{child.name}</span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            );
+          }
+
           const button = (
             <button
               key={name}

@@ -2,6 +2,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
 import { useContext, useEffect, useState } from "react"
+import { useNavigate } from "react-router-dom"
 import {
   Modal,
   Form,
@@ -30,9 +31,13 @@ import {
   FiUserPlus,
   FiMapPin,
   FiUsers,
+  FiBarChart2,
 } from "react-icons/fi"
 import { GoTasklist } from "react-icons/go"
 import { BiRupee } from "react-icons/bi"
+import { TaskProgressBar } from "../../components/task-components"
+import { tasksRepository } from "./tasksRepository"
+import type { Task } from "./types"
 
 // Status configuration
 const STATUS_CONFIG: Record<string, { label: string; color: string; bgColor: string; dotColor: string }> = {
@@ -64,18 +69,6 @@ const PRIORITY_OPTIONS = [
   { label: "Low", value: "LOW", dot: "bg-emerald-500" },
 ]
 
-interface Task {
-  id: string
-  name: string
-  description?: string
-  status: string
-  priority?: string
-  dueDate?: string
-  createdAt?: string
-  project?: { id: string; name: string }
-  assignedTo?: { id: string; name: string; email?: string }
-}
-
 interface Project {
   id: string
   name: string
@@ -93,6 +86,7 @@ interface Project {
 }
 
 const Tasks = () => {
+  const navigate = useNavigate()
   const [tasks, setTasks] = useState<Task[]>([])
   const [loading, setLoading] = useState(false)
   const { permissions = [] } = useContext(AuthContext) as any
@@ -184,8 +178,7 @@ const Tasks = () => {
     if (!projectId) return
     setLoading(true)
     try {
-      const response = await Request.get(`/v1/api/tasks/project/${projectId}`)
-      setTasks(response.data || [])
+      setTasks(await tasksRepository.listByProject(projectId))
     } catch (error) {
       console.log(error)
       toast.error("Failed to load tasks")
@@ -641,7 +634,10 @@ const Tasks = () => {
                         <div className="flex-1 min-w-0">
                           <div className="flex flex-wrap items-start justify-between gap-3">
                             <div className="flex-1 min-w-0">
-                              <h3 className={`text-base font-semibold ${isCompleted ? "text-gray-500 line-through" : "text-gray-900"}`}>
+                              <h3
+                                onClick={() => navigate(`/tasks/${task.id}`)}
+                                className={`cursor-pointer text-base font-semibold transition-colors hover:text-violet-600 ${isCompleted ? "text-gray-500 line-through" : "text-gray-900"}`}
+                              >
                                 {task.name}
                               </h3>
                               {task.description && (
@@ -663,6 +659,13 @@ const Tasks = () => {
                                 <>
                                   <div className="fixed inset-0 z-10" onClick={() => setActionMenuTask(null)} />
                                   <div className="absolute right-0 top-9 z-20 w-44 rounded-xl border border-gray-200 bg-white py-2 shadow-xl">
+                                    <button
+                                      onClick={() => navigate(`/tasks/${task.id}`)}
+                                      className="flex w-full items-center gap-3 px-4 py-2.5 text-left text-sm text-gray-700 hover:bg-gray-50"
+                                    >
+                                      <FiBarChart2 size={16} className="text-gray-400" />
+                                      View Progress
+                                    </button>
                                     <button
                                       onClick={() => openAssignModal(task)}
                                       className="flex w-full items-center gap-3 px-4 py-2.5 text-left text-sm text-gray-700 hover:bg-gray-50"
@@ -725,6 +728,11 @@ const Tasks = () => {
                               <span className="text-sm font-medium">{formatDate(task.dueDate)}</span>
                               {taskOverdue && <span className="text-xs font-semibold">OVERDUE</span>}
                             </div>
+                          </div>
+
+                          {/* Supervisor-reported completion */}
+                          <div className="mt-4 max-w-md">
+                            <TaskProgressBar progress={task.taskProgress} />
                           </div>
                         </div>
                       </div>

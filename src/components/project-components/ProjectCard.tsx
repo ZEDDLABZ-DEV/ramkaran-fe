@@ -1,5 +1,5 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
-import { Modal, Form, Select, Button, Progress, Tooltip } from "antd"
+import { Modal, Form, Select, /* Button, */ Progress, Tooltip, Tag } from "antd"
 import type { Project } from "../../pages/projects/types"
 import { ProjectTaskTable } from "./ProjectTaskTable"
 import { useEffect, useMemo, useState } from "react"
@@ -15,8 +15,9 @@ import {
   FiMoreVertical,
   FiClock,
   FiUserPlus,
-  FiUserMinus,
+  // FiUserMinus, // team assignment disabled
 } from "react-icons/fi"
+import { GrUserWorker } from "react-icons/gr"
 import { BiRupee } from "react-icons/bi"
 import moment from "moment"
 
@@ -69,12 +70,21 @@ export const ProjectCard = ({
   const [tasks, setTasks] = useState<any[]>([])
   const [loading, setLoading] = useState<boolean>(false)
   const [statusLoading, setStatusLoading] = useState(false)
-  const [assignModalOpen, setAssignModalOpen] = useState(false)
-  const [assignLoading, setAssignLoading] = useState(false)
-  const [unassignLoading, setUnassignLoading] = useState(false)
-  const [teamLoading, setTeamLoading] = useState(false)
-  const [teamOptions, setTeamOptions] = useState<any[]>([])
-  const [teamForm] = Form.useForm()
+  // --- Team assignment disabled (kept for reference) ---
+  // const [assignModalOpen, setAssignModalOpen] = useState(false)
+  // const [assignLoading, setAssignLoading] = useState(false)
+  // const [unassignLoading, setUnassignLoading] = useState(false)
+  // const [teamLoading, setTeamLoading] = useState(false)
+  // const [teamOptions, setTeamOptions] = useState<any[]>([])
+  // const [teamForm] = Form.useForm()
+  // --- Labour assignment ---
+  const [labourModalOpen, setLabourModalOpen] = useState(false)
+  const [labourAssignLoading, setLabourAssignLoading] = useState(false)
+  const [labourOptions, setLabourOptions] = useState<any[]>([])
+  const [labourOptionsLoading, setLabourOptionsLoading] = useState(false)
+  const [assignedLabours, setAssignedLabours] = useState<any[]>([])
+  const [assignedLaboursLoading, setAssignedLaboursLoading] = useState(false)
+  const [labourForm] = Form.useForm()
   const [selectedTaskIds, setSelectedTaskIds] = useState<string[]>([])
   const [statusBulkLoading, setStatusBulkLoading] = useState(false)
   const [priorityBulkLoading, setPriorityBulkLoading] = useState(false)
@@ -136,33 +146,76 @@ export const ProjectCard = ({
     }
   }
 
-  const fetchTeams = async () => {
-    setTeamLoading(true)
+  // --- Team assignment disabled (kept for reference) ---
+  // const fetchTeams = async () => {
+  //   setTeamLoading(true)
+  //   try {
+  //     const res = await Request.get("/v1/api/teams/all")
+  //     setTeamOptions(res.data ?? [])
+  //   } catch (error) {
+  //     console.log(error)
+  //     toast.error("Failed to load teams")
+  //   } finally {
+  //     setTeamLoading(false)
+  //   }
+  // }
+
+  // useEffect(() => {
+  //   if (assignModalOpen && teamOptions.length === 0) {
+  //     void fetchTeams()
+  //   }
+  //   if (assignModalOpen) {
+  //     const defaultTeamId = projectState?.team?.id ?? projectState?.teamId
+  //     if (defaultTeamId) {
+  //       teamForm.setFieldsValue({ teamId: defaultTeamId })
+  //     } else {
+  //       teamForm.resetFields()
+  //     }
+  //   }
+  //   // eslint-disable-next-line react-hooks/exhaustive-deps
+  // }, [assignModalOpen])
+
+  const fetchLabourOptions = async () => {
+    setLabourOptionsLoading(true)
     try {
-      const res = await Request.get("/v1/api/teams/all")
-      setTeamOptions(res.data ?? [])
+      const res = await Request.get("/v1/api/users/list/labours")
+      setLabourOptions(res.data ?? [])
     } catch (error) {
       console.log(error)
-      toast.error("Failed to load teams")
+      toast.error("Failed to load labours")
     } finally {
-      setTeamLoading(false)
+      setLabourOptionsLoading(false)
+    }
+  }
+
+  const fetchAssignedLabours = async () => {
+    if (!projectState?.id) return
+    setAssignedLaboursLoading(true)
+    try {
+      const res = await Request.get(`/v1/api/teams/project-labours/${projectState.id}`)
+      setAssignedLabours(res.data ?? [])
+    } catch (error) {
+      console.log(error)
+    } finally {
+      setAssignedLaboursLoading(false)
     }
   }
 
   useEffect(() => {
-    if (assignModalOpen && teamOptions.length === 0) {
-      void fetchTeams()
-    }
-    if (assignModalOpen) {
-      const defaultTeamId = projectState?.team?.id ?? projectState?.teamId
-      if (defaultTeamId) {
-        teamForm.setFieldsValue({ teamId: defaultTeamId })
-      } else {
-        teamForm.resetFields()
-      }
+    fetchAssignedLabours()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [projectState?.id])
+
+  useEffect(() => {
+    if (labourModalOpen) {
+      if (labourOptions.length === 0) void fetchLabourOptions()
+      // Pre-select currently assigned labours so unselecting removes them on save.
+      labourForm.setFieldsValue({
+        labourIds: assignedLabours.map((l: any) => l.id),
+      })
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [assignModalOpen])
+  }, [labourModalOpen])
 
   const handleStatusChange = async (newStatus: string) => {
     if (!projectState?.id) return
@@ -180,56 +233,81 @@ export const ProjectCard = ({
     }
   }
 
-  const handleAssignTeam = async () => {
+  // --- Team assignment disabled (kept for reference) ---
+  // const handleAssignTeam = async () => {
+  //   try {
+  //     const { teamId } = await teamForm.validateFields()
+  //     setAssignLoading(true)
+  //     await Request.post("/v1/api/projects/assign-team", {
+  //       projectId: projectState.id,
+  //       teamId,
+  //     })
+  //     const selectedTeam = teamOptions.find((team) => team.id === teamId)
+  //     setProjectState((prev: any) => ({
+  //       ...prev,
+  //       team: selectedTeam ?? prev?.team ?? { id: teamId, name: "Assigned Team" },
+  //       teamId,
+  //     }))
+  //     toast.success("Team assigned successfully")
+  //     setAssignModalOpen(false)
+  //   } catch (error) {
+  //     if ((error as any)?.errorFields) return
+  //     console.log(error)
+  //     toast.error("Failed to assign team")
+  //   } finally {
+  //     setAssignLoading(false)
+  //   }
+  // }
+
+  // const handleUnassignTeam = async () => {
+  //   if (!projectState?.team && !projectState?.teamId) return
+  //   setUnassignLoading(true)
+  //   try {
+  //     await Request.post("/v1/api/projects/unassign-team", {
+  //       projectId: projectState.id,
+  //     })
+  //     setProjectState((prev: any) => ({
+  //       ...prev,
+  //       team: undefined,
+  //       teamId: undefined,
+  //     }))
+  //     toast.success("Team unassigned successfully")
+  //   } catch (error) {
+  //     console.log(error)
+  //     toast.error("Failed to unassign team")
+  //   } finally {
+  //     setUnassignLoading(false)
+  //   }
+  // }
+
+  // const hasTeamAssigned = useMemo(
+  //   () => Boolean(projectState?.team?.id ?? projectState?.teamId),
+  //   [projectState?.team?.id, projectState?.teamId]
+  // )
+
+  const handleSaveLabours = async () => {
     try {
-      const { teamId } = await teamForm.validateFields()
-      setAssignLoading(true)
-      await Request.post("/v1/api/projects/assign-team", {
+      const { labourIds } = await labourForm.validateFields()
+      setLabourAssignLoading(true)
+      // PUT replaces the full assignment list: unselected labours are removed,
+      // new ones added, and an empty array unassigns everyone.
+      await Request.put("/v1/api/teams/project-labours", {
         projectId: projectState.id,
-        teamId,
+        labourIds: labourIds ?? [],
       })
-      const selectedTeam = teamOptions.find((team) => team.id === teamId)
-      setProjectState((prev: any) => ({
-        ...prev,
-        team: selectedTeam ?? prev?.team ?? { id: teamId, name: "Assigned Team" },
-        teamId,
-      }))
-      toast.success("Team assigned successfully")
-      setAssignModalOpen(false)
-    } catch (error) {
-      if ((error as any)?.errorFields) return
+      toast.success("Labour assignments updated")
+      setLabourModalOpen(false)
+      labourForm.resetFields()
+      await fetchAssignedLabours()
+    } catch (error: any) {
+      if (error?.errorFields) return
       console.log(error)
-      toast.error("Failed to assign team")
+      toast.error(error?.response?.data?.message || "Failed to update labour assignments")
     } finally {
-      setAssignLoading(false)
+      setLabourAssignLoading(false)
     }
   }
 
-  const handleUnassignTeam = async () => {
-    if (!projectState?.team && !projectState?.teamId) return
-    setUnassignLoading(true)
-    try {
-      await Request.post("/v1/api/projects/unassign-team", {
-        projectId: projectState.id,
-      })
-      setProjectState((prev: any) => ({
-        ...prev,
-        team: undefined,
-        teamId: undefined,
-      }))
-      toast.success("Team unassigned successfully")
-    } catch (error) {
-      console.log(error)
-      toast.error("Failed to unassign team")
-    } finally {
-      setUnassignLoading(false)
-    }
-  }
-
-  const hasTeamAssigned = useMemo(
-    () => Boolean(projectState?.team?.id ?? projectState?.teamId),
-    [projectState?.team?.id, projectState?.teamId]
-  )
 
   const updateTaskState = (taskIds: string[], updater: (task: any) => any) => {
     setTasks((prev) =>
@@ -342,8 +420,8 @@ export const ProjectCard = ({
                       </p>
                     </div>
 
-                    {/* Team Actions */}
-                    <div className="p-2">
+                    {/* Team Actions — disabled (kept for reference) */}
+                    {/* <div className="p-2">
                       <button
                         onClick={() => {
                           setAssignModalOpen(true)
@@ -377,6 +455,29 @@ export const ProjectCard = ({
                           </div>
                         </button>
                       )}
+                    </div> */}
+
+                    {/* Labour Actions */}
+                    <div className="p-2">
+                      <button
+                        onClick={() => {
+                          setLabourModalOpen(true)
+                          setShowActions(false)
+                        }}
+                        className="flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-left text-sm font-medium text-gray-700 transition-colors hover:bg-indigo-50 hover:text-indigo-700"
+                      >
+                        <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-indigo-100">
+                          <FiUserPlus size={16} className="text-indigo-600" />
+                        </div>
+                        <div>
+                          <span>Manage Labour</span>
+                          <p className="text-xs font-normal text-gray-400">
+                            {assignedLabours.length
+                              ? `${assignedLabours.length} labour${assignedLabours.length !== 1 ? "s" : ""} assigned`
+                              : "Assign or update labour"}
+                          </p>
+                        </div>
+                      </button>
                     </div>
 
                     {/* Divider */}
@@ -455,7 +556,11 @@ export const ProjectCard = ({
               </div>
               <div className="flex items-center gap-2 text-gray-500">
                 <FiUsers size={12} />
-                <span className="truncate">{projectState?.team?.name ?? "No team"}</span>
+                <span className="truncate">
+                  {assignedLabours.length
+                    ? `${assignedLabours.length} labour${assignedLabours.length !== 1 ? "s" : ""}`
+                    : "No labours"}
+                </span>
               </div>
               <div className="flex items-center gap-2 text-gray-500">
                 <FiCalendar size={12} />
@@ -480,8 +585,8 @@ export const ProjectCard = ({
           </div>
         </article>
 
-        {/* Team Assignment Modal */}
-        <Modal
+        {/* Team Assignment Modal — disabled (kept for reference) */}
+        {/* <Modal
           title="Assign Team"
           open={assignModalOpen}
           onCancel={() => setAssignModalOpen(false)}
@@ -520,7 +625,20 @@ export const ProjectCard = ({
               Unassign current team
             </Button>
           )}
-        </Modal>
+        </Modal> */}
+
+        {/* Labour Assignment Modal */}
+        <AssignLabourModal
+          open={labourModalOpen}
+          onCancel={() => setLabourModalOpen(false)}
+          onOk={handleSaveLabours}
+          confirmLoading={labourAssignLoading}
+          form={labourForm}
+          labourOptions={labourOptions}
+          labourOptionsLoading={labourOptionsLoading}
+          assignedLabours={assignedLabours}
+          assignedLaboursLoading={assignedLaboursLoading}
+        />
       </>
     )
   }
@@ -589,8 +707,8 @@ export const ProjectCard = ({
             />
           </div>
 
-          {/* Team Actions */}
-          <div className="flex items-center rounded-xl border border-gray-200 bg-white">
+          {/* Team Actions — disabled (kept for reference) */}
+          {/* <div className="flex items-center rounded-xl border border-gray-200 bg-white">
             <button
               onClick={() => setAssignModalOpen(true)}
               disabled={assignLoading || unassignLoading}
@@ -616,6 +734,25 @@ export const ProjectCard = ({
                 </button>
               </>
             )}
+          </div> */}
+
+          {/* Labour Actions */}
+          <div className="flex items-center rounded-xl border border-gray-200 bg-white">
+            <button
+              onClick={() => setLabourModalOpen(true)}
+              disabled={labourAssignLoading}
+              className="inline-flex items-center gap-2 rounded-xl px-4 py-2 text-sm font-medium text-gray-700 transition-colors hover:bg-indigo-50 hover:text-indigo-700 disabled:opacity-50"
+            >
+              <div className="flex h-6 w-6 items-center justify-center rounded-md bg-indigo-100">
+                <GrUserWorker size={12} className="text-indigo-600" />
+              </div>
+              Manage Labour
+              {assignedLabours.length > 0 && (
+                <span className="rounded bg-indigo-100 px-1.5 py-0.5 text-xs font-bold text-indigo-700">
+                  {assignedLabours.length}
+                </span>
+              )}
+            </button>
           </div>
         </div>
 
@@ -650,7 +787,8 @@ export const ProjectCard = ({
             label="Manager"
             value={projectState?.manager?.name ?? "Unassigned"}
           />
-          <DataItem
+          {/* Team display — disabled (kept for reference) */}
+          {/* <DataItem
             icon={<FiUsers size={16} />}
             label="Team"
             value={
@@ -660,6 +798,23 @@ export const ProjectCard = ({
                   : ""
                 }`
                 : "Not assigned"
+            }
+          /> */}
+          <DataItem
+            icon={<FiUsers size={16} />}
+            label="Labours"
+            value={
+              assignedLabours.length ? (
+                <Tooltip
+                  title={assignedLabours.map((l: any) => l.name).join(", ")}
+                >
+                  <span className="block max-w-[150px] truncate">
+                    {assignedLabours.map((l: any) => l.name).join(", ")}
+                  </span>
+                </Tooltip>
+              ) : (
+                "Not assigned"
+              )
             }
           />
           <DataItem
@@ -873,8 +1028,8 @@ export const ProjectCard = ({
         </div>
       </div>
 
-      {/* Team Assignment Modal */}
-      <Modal
+      {/* Team Assignment Modal — disabled (kept for reference) */}
+      {/* <Modal
         title="Assign Team"
         open={assignModalOpen}
         onCancel={() => setAssignModalOpen(false)}
@@ -913,10 +1068,98 @@ export const ProjectCard = ({
             Unassign current team
           </Button>
         )}
-      </Modal>
+      </Modal> */}
+
+      {/* Labour Assignment Modal */}
+      <AssignLabourModal
+        open={labourModalOpen}
+        onCancel={() => setLabourModalOpen(false)}
+        onOk={handleSaveLabours}
+        confirmLoading={labourAssignLoading}
+        form={labourForm}
+        labourOptions={labourOptions}
+        labourOptionsLoading={labourOptionsLoading}
+        assignedLabours={assignedLabours}
+        assignedLaboursLoading={assignedLaboursLoading}
+      />
     </article>
   )
 }
+
+// Shared modal for assigning/updating labours on a project (grid + list views).
+// The selection is pre-filled with the current assignments; saving replaces the
+// full list (unselected labours are removed, empty selection unassigns all).
+const AssignLabourModal = ({
+  open,
+  onCancel,
+  onOk,
+  confirmLoading,
+  form,
+  labourOptions,
+  labourOptionsLoading,
+  assignedLabours,
+  assignedLaboursLoading,
+}: {
+  open: boolean
+  onCancel: () => void
+  onOk: () => void
+  confirmLoading: boolean
+  form: any
+  labourOptions: any[]
+  labourOptionsLoading: boolean
+  assignedLabours: any[]
+  assignedLaboursLoading: boolean
+}) => (
+  <Modal
+    title="Manage Labour Assignment"
+    open={open}
+    onCancel={onCancel}
+    onOk={onOk}
+    okText="Save"
+    confirmLoading={confirmLoading}
+  >
+    <Form form={form} layout="vertical">
+      <Form.Item
+        name="labourIds"
+        label="Assigned labours"
+        extra="Select labours to assign, or unselect to remove them. Clearing everyone unassigns all labour from this project."
+      >
+        <Select
+          mode="multiple"
+          loading={labourOptionsLoading}
+          placeholder="Choose one or more labours"
+          options={labourOptions.map((labour: any) => ({
+            label: labour.name,
+            value: labour.id,
+          }))}
+          showSearch
+          optionFilterProp="label"
+          maxTagCount="responsive"
+          allowClear
+        />
+      </Form.Item>
+    </Form>
+
+    <div className="mt-2">
+      <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-gray-500">
+        Currently assigned ({assignedLabours.length})
+      </p>
+      {assignedLaboursLoading ? (
+        <p className="text-sm text-gray-400">Loading…</p>
+      ) : assignedLabours.length === 0 ? (
+        <p className="text-sm text-gray-400">No labour assigned to this project yet.</p>
+      ) : (
+        <div className="flex max-h-40 flex-wrap gap-1 overflow-y-auto">
+          {assignedLabours.map((labour: any) => (
+            <Tag key={labour.id} color="blue">
+              {labour.name}
+            </Tag>
+          ))}
+        </div>
+      )}
+    </div>
+  </Modal>
+)
 
 // Helper component for data items
 const DataItem = ({
