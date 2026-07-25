@@ -23,6 +23,8 @@ import { FinanceDashboard } from './pages/books/FinanceDashboard';
 import { Attendance } from './pages/attendance';
 import { AttendanceReport } from './pages/attendance/AttendanceReport';
 import { SalaryDetails } from './pages/attendance/SalaryDetails';
+import { Units } from './pages/units';
+import { Inventory } from './pages/inventory';
 // import { TodoList } from './pages/todolist/index.tsx';
 // import { Instagram } from './pages/instagram/index.tsx';
 
@@ -47,12 +49,14 @@ function App() {
           <Route path="/file-manager" element={<FileManager />} />
           <Route path="/purchase-orders" element={<PurchaseOrders />} />
           <Route path="/grn" element={<GRN />} />
+          <Route path="/inventory" element={<Inventory />} />
           <Route path="/budget-tracker" element={<BudgetTracker />} />
           <Route path="/books" element={<Books />} />
           <Route path="/books/:projectId" element={<FinanceDashboard />} />
           <Route path="/admin/attendance" element={<Attendance />} />
           <Route path="/admin/attendance/report" element={<AttendanceReport />} />
           <Route path="/admin/attendance/salary" element={<SalaryDetails />} />
+          <Route path="/settings/units" element={<Units />} />
           {/* <Route path="/list" element={<TodoList />} /> */}
           {/* <Route path="/instagram" element={<Instagram />} /> */}
         </Routes>

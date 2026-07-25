@@ -8,16 +8,17 @@ import { BiChevronDown, BiChevronLeft, BiChevronRight, BiChevronUp } from 'react
 import { GrSettingsOption, GrUserWorker } from 'react-icons/gr';
 import { GoProjectRoadmap, GoTasklist } from 'react-icons/go';
 import { GiRobotLeg, GiTeamIdea } from 'react-icons/gi';
-// import { HiOutlineDocumentText } from 'react-icons/hi';
-// import { MdOutlineRequestPage } from 'react-icons/md';
+import { HiOutlineDocumentText } from 'react-icons/hi';
+import { MdOutlineRequestPage } from 'react-icons/md';
 import { HiOutlineFolderOpen } from 'react-icons/hi';
-// import { LuClipboardList } from 'react-icons/lu';
+import { LuClipboardList } from 'react-icons/lu';
 import { CgLogOut, CgUser } from 'react-icons/cg';
 import { TbDashboard } from 'react-icons/tb';
-import { TbWallet, TbBook, TbCalendarTime, TbCalendarCheck, TbReportAnalytics, TbCoinRupee } from 'react-icons/tb';
+import { TbWallet, TbBook, TbCalendarTime, TbCalendarCheck, TbReportAnalytics, TbCoinRupee, TbRulerMeasure, TbBox } from 'react-icons/tb';
 // import { FaInstagram } from 'react-icons/fa';
 import { useNavigate } from 'react-router-dom';
 import { AuthContext } from '../../context/AuthContext';
+import { getRoleName } from '../../utils/roles';
 import './index.css';
 
 interface MenuChild {
@@ -28,7 +29,7 @@ interface MenuChild {
 
 const Sidebar = () => {
   const [sidebarOpen, setSidebarOpen] = useState<boolean>(true);
-  const { activeMenuKey, setActiveMenuKey, logout, permissions = [] } = useContext(AuthContext) as any;
+  const { activeMenuKey, setActiveMenuKey, logout, permissions = [], user } = useContext(AuthContext) as any;
   const navigate = useNavigate();
   const [allowedMenuItems, setAllowedMenuItems] = useState<any[]>([]);
   const [openGroups, setOpenGroups] = useState<string[]>([]);
@@ -38,6 +39,8 @@ const Sidebar = () => {
     icon: React.ReactElement
     path: string
     permission?: string | string[]
+    /** If set, nav visibility is restricted to these role names (lowercase), on top of any `permission` check. */
+    roles?: string[]
     onClick?: () => void
     children?: MenuChild[]
   }> = [
@@ -49,7 +52,7 @@ const Sidebar = () => {
     { name: 'Labour', icon: <GrUserWorker size={20} />, path: '/labour', permission: 'view_users' },
     { name: 'Vendors', icon: <GrUserWorker size={20} />, path: '/vendors', permission: 'view_users' },
     // { name: 'BOQ Upload', icon: <HiOutlineDocumentText size={20} />, path: '/boq', permission: 'view_projects' },
-    // { name: 'Material Requests', icon: <MdOutlineRequestPage size={20} />, path: '/material-requests', permission: 'view_projects' },
+    { name: 'Material Requests', icon: <MdOutlineRequestPage size={20} />, path: '/material-requests', permission: 'view_projects' },
     { name: 'File Manager', icon: <HiOutlineFolderOpen size={20} />, path: '/file-manager', permission: 'view_projects' },
     { name: 'Budget Tracker', icon: <TbWallet size={20} />, path: '/budget-tracker' },
     { name: 'Books', icon: <TbBook size={20} />, path: '/books' },
@@ -64,23 +67,44 @@ const Sidebar = () => {
         { name: 'Salary Calculation', icon: <TbCoinRupee size={20} />, path: '/admin/attendance/salary' },
       ],
     },
-    // { name: 'Purchase Orders', icon: <LuClipboardList size={20} />, path: '/purchase-orders', permission: 'view_projects' },
-    // { name: "GRN", icon: <HiOutlineDocumentText size={20} />, path: '/grn', permission: ['view_projects', 'view_purchase_orders'] },
+    { name: 'Purchase Orders', icon: <LuClipboardList size={20} />, path: '/purchase-orders', permission: 'view_projects' },
+    // Nav visibility intentionally stays permission-based (read access can be broader than
+    // edit access) — every mutating GRN action (create/edit/delete/status-change) is gated
+    // behind canManageGRN(user) (Admin/Accountant only) inside src/pages/grn/index.tsx itself.
+    { name: "GRN", icon: <HiOutlineDocumentText size={20} />, path: '/grn', permission: ['view_projects', 'view_purchase_orders'] },
+    // Inventory has no permission of its own — nav visibility (and the in-page
+    // "Access denied" fallback) is purely role-based per the mobile spec: view
+    // access for admin/super_admin/supervisor/accountant, hidden for everyone else.
+    // The narrower "Issue Material" mutation (excludes accountant) is gated
+    // separately inside src/pages/inventory/index.tsx via canIssueInventory(user).
+    { name: 'Inventory', icon: <TbBox size={20} />, path: '/inventory', roles: ['admin', 'super_admin', 'supervisor', 'accountant'] },
     { name: 'Roles & Permissions', icon: <GiRobotLeg size={20} />, path: '/roles-permissions', permission: 'manage_roles' },
-    { name: 'Settings', icon: <GrSettingsOption size={20} />, path: '/settings' },
+    {
+      name: 'Settings',
+      icon: <GrSettingsOption size={20} />,
+      path: '/settings',
+      children: [
+        // Read access stays open to everyone (used as reference elsewhere); mutating
+        // actions (create/edit/status/delete) are gated behind isAdmin(user) inside
+        // src/pages/units/index.tsx itself.
+        { name: 'Units of Measurement', icon: <TbRulerMeasure size={20} />, path: '/settings/units' },
+      ],
+    },
     { name: 'Logout', icon: <CgLogOut size={20} />, onClick: logout, path: '/logout' },
   ];
 
   useEffect(() => {
-    console.log(permissions, 'permissions');
-    const allowedMenuItemsData = menuItems.filter(({ permission }) => {
+    const allowedMenuItemsData = menuItems.filter(({ permission, roles }) => {
+      if (roles) {
+        const roleName = getRoleName(user)
+        if (!roleName || !roles.includes(roleName)) return false
+      }
       if (!permission) return true
       const required = Array.isArray(permission) ? permission : [permission]
       return required.some((perm) => permissions.find((p: any) => p.name === perm))
     });
-    console.log(allowedMenuItemsData, 'allowedMenuItemsData');
     setAllowedMenuItems(allowedMenuItemsData);
-  }, [permissions])
+  }, [permissions, user])
 
   const handleClick = (path: string, name: string) => {
     navigate(path);

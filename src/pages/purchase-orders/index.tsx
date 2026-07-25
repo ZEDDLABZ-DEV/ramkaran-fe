@@ -1,6 +1,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
-import { useContext, useEffect, useState } from "react"
+import { useContext, useEffect, useRef, useState } from "react"
+import { useLocation } from "react-router-dom"
 import {
   Modal,
   Form,
@@ -10,11 +11,29 @@ import {
   Empty,
   InputNumber,
   DatePicker,
+  Tooltip,
+  Popconfirm,
 } from "antd"
 import { toast } from "react-hot-toast"
 import { ParentLayout } from "../../layout/ParentLayout"
 import { Request } from "../../utils/Request"
 import { AuthContext } from "../../context/AuthContext"
+import { isAdmin, canManagePurchaseOrders, canManageGRN } from "../../utils/roles"
+import { getApiErrorMessage } from "../../utils/apiError"
+import { UnitSelect } from "../../components/unit-components/UnitSelect"
+import { StatusActionButtons, type StatusActionOption } from "../../components/status-actions/StatusActionButtons"
+import { PO_TRANSITIONS, GRN_TRANSITIONS, getTransitions } from "../../utils/workflow"
+import { openSendToVendorWhatsApp } from "../../utils/purchaseOrderWhatsapp"
+import {
+  canCreateGRNForPurchaseOrder,
+  useGRN,
+  validateGRNLines,
+  getSubmittableGRNLines,
+  isReceivedDateValid,
+  type GRN as GRNRecord,
+  type GRNItem as GRNLineItem,
+  type GRNStatus,
+} from "../../hooks/useGRN"
 import moment from "moment"
 import {
   FiPlus,
@@ -36,22 +55,32 @@ import {
 import { LuClipboardList } from "react-icons/lu"
 import { BiRupee } from "react-icons/bi"
 
-// Status configuration
+// Status configuration — real backend set per ADMIN_MODULE_SPEC.md §2.2: a PO is created
+// directly APPROVED (no draft/pending stage), then APPROVED -> SENT -> PARTIALLY_RECEIVED/RECEIVED,
+// with CANCELLED reachable from any non-terminal status.
 const STATUS_CONFIG: Record<string, { label: string; color: string; bgColor: string; dotColor: string }> = {
-  DRAFT: { label: "Draft", color: "text-gray-700", bgColor: "bg-gray-100", dotColor: "#6b7280" },
+  APPROVED: { label: "Approved", color: "text-emerald-700", bgColor: "bg-emerald-50", dotColor: "#10b981" },
   SENT: { label: "Sent", color: "text-blue-700", bgColor: "bg-blue-50", dotColor: "#3b82f6" },
-  CONFIRMED: { label: "Confirmed", color: "text-emerald-700", bgColor: "bg-emerald-50", dotColor: "#10b981" },
-  DELIVERED: { label: "Delivered", color: "text-violet-700", bgColor: "bg-violet-50", dotColor: "#8b5cf6" },
+  PARTIALLY_RECEIVED: { label: "Partially Received", color: "text-orange-700", bgColor: "bg-orange-50", dotColor: "#f97316" },
+  RECEIVED: { label: "Received", color: "text-violet-700", bgColor: "bg-violet-50", dotColor: "#8b5cf6" },
   CANCELLED: { label: "Cancelled", color: "text-red-700", bgColor: "bg-red-50", dotColor: "#ef4444" },
 }
 
 const STATUS_OPTIONS = [
-  { label: "Draft", value: "DRAFT", color: "#6b7280" },
+  { label: "Approved", value: "APPROVED", color: "#10b981" },
   { label: "Sent", value: "SENT", color: "#3b82f6" },
-  { label: "Confirmed", value: "CONFIRMED", color: "#10b981" },
-  { label: "Delivered", value: "DELIVERED", color: "#8b5cf6" },
+  { label: "Partially Received", value: "PARTIALLY_RECEIVED", color: "#f97316" },
+  { label: "Received", value: "RECEIVED", color: "#8b5cf6" },
   { label: "Cancelled", value: "CANCELLED", color: "#ef4444" },
 ]
+
+// Real backend GRN statuses only — badge config for the embedded GRN section below
+const GRN_STATUS_BADGE: Record<string, { label: string; color: string; bgColor: string; dotColor: string }> = {
+  PENDING: { label: "Pending", color: "text-gray-700", bgColor: "bg-gray-100", dotColor: "#6b7280" },
+  COMPLETED: { label: "Completed", color: "text-emerald-700", bgColor: "bg-emerald-50", dotColor: "#10b981" },
+  PARTIALLY_RECEIVED: { label: "Partially Received", color: "text-amber-700", bgColor: "bg-amber-50", dotColor: "#f59e0b" },
+  REJECTED: { label: "Rejected", color: "text-red-700", bgColor: "bg-red-50", dotColor: "#ef4444" },
+}
 
 const renderStatusOption = (label: string, color: string) => (
   <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
@@ -84,6 +113,7 @@ const UNIT_OPTIONS = [
 interface POItem {
   id?: string
   itemName: string
+  description?: string
   quantity: number
   unit: string
   unitPrice: number
@@ -95,20 +125,32 @@ interface PurchaseOrder {
   id: string
   poNumber?: string
   materialRequestId?: string
-  materialRequest?: { id: string; title: string }
+  materialRequest?: { id: string; title: string; project?: { id: string; name: string } }
+  vendorId?: string
   vendorName: string
   vendorContact?: string
   vendorEmail?: string
   vendorAddress?: string
+  // Embedded linked-vendor record (present when vendorId is set) — preferred over the flat
+  // manually-entered fields above wherever both exist (§2.1.3)
+  vendor?: { id: string; name: string; contactPerson?: string; phone?: string; email?: string; address?: string }
   notes?: string
   expectedDelivery?: string
   status?: string
   items: POItem[]
-  project?: { id: string; name: string }
   createdAt?: string
-  createdBy?: { id: string; name: string }
+  createdById?: string
   totalAmount?: number
 }
+
+// Prefers the linked vendor record; falls back to the manually-entered one-off vendor
+// fields stored directly on the PO — mirrors mobile's PurchaseOrderDetailScreen (§2.1.3)
+const getVendorDisplay = (po: PurchaseOrder) => ({
+  name: po.vendor?.name || po.vendorName,
+  phone: po.vendor?.phone || po.vendorContact,
+  email: po.vendor?.email || po.vendorEmail,
+  address: po.vendor?.address || po.vendorAddress,
+})
 
 interface Project {
   id: string
@@ -122,29 +164,26 @@ interface MaterialRequest {
   items: any[]
 }
 
-interface GRNItem {
-  poItemId?: string
-  itemName: string
-  orderedQuantity: number
-  receivedQuantity: number
-  damagedQuantity: number
-  remarks?: string
+interface Vendor {
+  id: string
+  name: string
+  phone?: string
+  email?: string
+  address?: string
 }
 
-interface GoodsReceiptNote {
-  id?: string
-  grnNumber?: string
-  purchaseOrderId: string
-  receivedDate?: string
-  items: GRNItem[]
-  remarks?: string
-  receivedBy?: string
-}
+// GRN types (GRN, GRNItem, GRNSummaryItem, GRNStatus) come from the shared
+// ../../hooks/useGRN module so this page and src/pages/grn/index.tsx stay in sync
 
 const PurchaseOrders = () => {
+  const location = useLocation()
   const [purchaseOrders, setPurchaseOrders] = useState<PurchaseOrder[]>([])
   const [loading, setLoading] = useState(false)
-  const { permissions = [] } = useContext(AuthContext) as any
+  const { user } = useContext(AuthContext) as any
+  // The PO module itself (create/edit/status/delete/items) is admin-only
+  const isPOManager = canManagePurchaseOrders(user) || isAdmin(user)
+  // GRN actions (create/edit/delete/status-change) are Admin OR Accountant
+  const canManageGRNActions = canManageGRN(user)
   const [createModalOpen, setCreateModalOpen] = useState(false)
   const [createLoading, setCreateLoading] = useState(false)
   const [form] = Form.useForm()
@@ -152,18 +191,24 @@ const PurchaseOrders = () => {
   const [projectsLoading, setProjectsLoading] = useState(true)
   const [selectedProject, setSelectedProject] = useState<Project | null>(null)
   const [materialRequests, setMaterialRequests] = useState<MaterialRequest[]>([])
-
-  // GRN
+  const [vendors, setVendors] = useState<Vendor[]>([])
+  const [vendorsLoading, setVendorsLoading] = useState(false)
+  // GRN — data fetching/creation/update/delete/status-change comes from the shared
+  // useGRN hook so this stays in sync with src/pages/grn/index.tsx
+  const { grns: poGRNs, summary: poSummary, loading: grnListLoading, loadForPurchaseOrder: loadGRNsForPO, clear: clearGRNs, createGRN, updateGRN, deleteGRN, changeGRNStatus } = useGRN()
   const [grnModalOpen, setGrnModalOpen] = useState(false)
   const [grnLoading, setGrnLoading] = useState(false)
+  const [grnStatusUpdatingId, setGrnStatusUpdatingId] = useState<string | null>(null)
+  const [grnStatusUpdatingTarget, setGrnStatusUpdatingTarget] = useState<string | null>(null)
   const [grnPO, setGrnPO] = useState<PurchaseOrder | null>(null)
-  const [grnItems, setGrnItems] = useState<GRNItem[]>([])
-  const [existingGRN, setExistingGRN] = useState<GoodsReceiptNote | null>(null)
+  const [grnFormMode, setGrnFormMode] = useState<"list" | "form">("list")
+  const [grnItems, setGrnItems] = useState<GRNLineItem[]>([])
+  const [existingGRN, setExistingGRN] = useState<GRNRecord | null>(null)
   const [grnForm] = Form.useForm()
 
   // Items for the form
   const [formItems, setFormItems] = useState<POItem[]>([
-    { itemName: "", quantity: 1, unit: "PCS", unitPrice: 0, remarks: "" }
+    { itemName: "", description: "", quantity: 1, unit: "PCS", unitPrice: 0, remarks: "" }
   ])
 
   // Filters
@@ -172,6 +217,8 @@ const PurchaseOrders = () => {
 
   // Actions
   const [actionMenuPO, setActionMenuPO] = useState<string | null>(null)
+  const [statusUpdatingId, setStatusUpdatingId] = useState<string | null>(null)
+  const [statusUpdatingTarget, setStatusUpdatingTarget] = useState<string | null>(null)
   const [editModalOpen, setEditModalOpen] = useState(false)
   const [editingPO, setEditingPO] = useState<PurchaseOrder | null>(null)
   const [editForm] = Form.useForm()
@@ -181,20 +228,31 @@ const PurchaseOrders = () => {
   const [viewModalOpen, setViewModalOpen] = useState(false)
   const [viewingPO, setViewingPO] = useState<PurchaseOrder | null>(null)
 
-  const canCreateGRNForPO = (po: PurchaseOrder) => {
-    const allowedStatuses = ["SENT", "APPROVED", "PARTIALLY_RECEIVED"]
-    const status = (po.status || "").toUpperCase()
-    return allowedStatuses.includes(status)
+  // PUT /:id, item add/edit/delete, and DELETE /:id only succeed while status is APPROVED
+  // (there's no draft/pending stage — a PO is created directly APPROVED, §2.2/§2.3)
+  const canModifyPO = (po: PurchaseOrder) => (po.status || "").toUpperCase() === "APPROVED"
+  const canDeletePO = (po: PurchaseOrder) => (po.status || "").toUpperCase() === "APPROVED"
+
+  const editDisabledReason = (po: PurchaseOrder): string | null => {
+    if (!isPOManager) return "Only an Admin can edit purchase orders"
+    if (!canModifyPO(po)) return "Only editable while APPROVED (before it's sent to the vendor)"
+    return null
+  }
+
+  const deleteDisabledReason = (po: PurchaseOrder): string | null => {
+    if (!isPOManager) return "Only an Admin can delete purchase orders"
+    if (!canDeletePO(po)) return "Only deletable while APPROVED (before it's sent to the vendor)"
+    return null
   }
 
   const handleCloseCreateModal = () => {
     setCreateModalOpen(false)
     form.resetFields()
-    setFormItems([{ itemName: "", quantity: 1, unit: "PCS", unitPrice: 0, remarks: "" }])
+    setFormItems([{ itemName: "", description: "", quantity: 1, unit: "PCS", unitPrice: 0, remarks: "" }])
   }
 
   const handleAddItem = () => {
-    setFormItems([...formItems, { itemName: "", quantity: 1, unit: "PCS", unitPrice: 0, remarks: "" }])
+    setFormItems([...formItems, { itemName: "", description: "", quantity: 1, unit: "PCS", unitPrice: 0, remarks: "" }])
   }
 
   const handleRemoveItem = (index: number) => {
@@ -213,7 +271,7 @@ const PurchaseOrders = () => {
   }
 
   const handleEditAddItem = () => {
-    setEditFormItems([...editFormItems, { itemName: "", quantity: 1, unit: "PCS", unitPrice: 0, remarks: "" }])
+    setEditFormItems([...editFormItems, { itemName: "", description: "", quantity: 1, unit: "PCS", unitPrice: 0, remarks: "" }])
   }
 
   const handleEditRemoveItem = (index: number) => {
@@ -236,6 +294,7 @@ const PurchaseOrders = () => {
     if (mr && mr.items) {
       const items: POItem[] = mr.items.map((item: any) => ({
         itemName: item.itemName,
+        description: "",
         quantity: item.quantity,
         unit: item.unit,
         unitPrice: item.estimatedCost || 0,
@@ -261,71 +320,86 @@ const PurchaseOrders = () => {
   }
 
   const openGRNModal = async (po: PurchaseOrder) => {
-    if (!canCreateGRNForPO(po)) {
+    if (!canManageGRNActions) {
+      toast.error("Only an Admin or Accountant can manage GRNs for this purchase order")
+      return
+    }
+    if (!canCreateGRNForPurchaseOrder(po)) {
       toast.error("GRN can only be created when PO status is SENT, APPROVED, or PARTIALLY_RECEIVED")
       return
     }
 
     setGrnPO(po)
+    setGrnFormMode("list")
     setExistingGRN(null)
+    setGrnItems([])
+    setGrnModalOpen(true)
+    try {
+      await loadGRNsForPO(po.id)
+    } catch (error) {
+      console.log(error)
+      toast.error(getApiErrorMessage(error, "Failed to load GRN data for this purchase order"))
+    }
+  }
 
-    // default (new GRN) values
-    const defaultItems: GRNItem[] = (po.items || []).map((item) => ({
-      poItemId: item.id,
-      itemName: item.itemName,
-      orderedQuantity: item.quantity,
-      receivedQuantity: item.quantity,
+  const closeGRNModal = () => {
+    setGrnModalOpen(false)
+    setGrnPO(null)
+    clearGRNs()
+    setGrnFormMode("list")
+    setGrnItems([])
+    setExistingGRN(null)
+    grnForm.resetFields()
+  }
+
+  // A PO can have multiple partial GRNs — a new one defaults received qty to each
+  // item's remaining PENDING quantity (from the summary endpoint), never the full ordered qty
+  const startNewGRN = () => {
+    if (!poSummary) return
+    const items: GRNLineItem[] = poSummary.map((s) => ({
+      purchaseOrderItemId: s.itemId,
+      itemName: s.itemName,
+      unit: s.unit,
+      orderedQuantity: s.orderedQuantity,
+      receivedQuantity: s.pendingQuantity,
       damagedQuantity: 0,
       remarks: "",
     }))
-
-    // Try to load an existing GRN for this PO (if backend supports it)
-    try {
-      const res: any = await Request.get(`/v1/api/grn?purchaseOrderId=${po.id}`)
-      const grns: GoodsReceiptNote[] = res?.data || res || []
-      const latest = Array.isArray(grns) ? grns[0] : null
-      if (latest?.id) {
-        setExistingGRN(latest)
-        grnForm.setFieldsValue({
-          receivedDate: latest.receivedDate ? moment(latest.receivedDate) : moment(),
-          remarks: latest.remarks || "",
-          receivedBy: latest.receivedBy || "",
-        })
-
-        // merge quantities into PO items by purchaseOrderItemId
-        const byPoItemId = new Map<string, any>()
-        ;(latest.items || []).forEach((it: any) => {
-          // API returns purchaseOrderItemId, not poItemId
-          const itemId = it?.purchaseOrderItemId || it?.poItemId
-          if (itemId) byPoItemId.set(itemId, it)
-        })
-
-        const merged: GRNItem[] = (po.items || []).map((poItem) => {
-          const grnIt = poItem.id ? byPoItemId.get(poItem.id) : null
-          return {
-            poItemId: poItem.id,
-            itemName: poItem.itemName,
-            orderedQuantity: poItem.quantity,
-            receivedQuantity: grnIt?.receivedQuantity ?? 0,
-            damagedQuantity: grnIt?.damagedQuantity ?? 0,
-            remarks: grnIt?.remarks || "",
-          }
-        })
-        setGrnItems(merged)
-      } else {
-        setGrnItems(defaultItems)
-        grnForm.setFieldsValue({ receivedDate: moment(), remarks: "", receivedBy: "" })
-      }
-    } catch (e) {
-      // backend might not support GET yet, fall back silently
-      setGrnItems(defaultItems)
-      grnForm.setFieldsValue({ receivedDate: moment(), remarks: "", receivedBy: "" })
-    }
-
-    setGrnModalOpen(true)
+    setGrnItems(items)
+    setExistingGRN(null)
+    grnForm.resetFields()
+    grnForm.setFieldsValue({ receivedDate: moment(), remarks: "", receivedBy: "" })
+    setGrnFormMode("form")
   }
 
-  const handleGRNItemChange = (index: number, field: keyof GRNItem, value: any) => {
+  const startEditGRN = (grn: GRNRecord) => {
+    if (grn.status !== "PENDING") {
+      toast.error("Only a PENDING GRN can be edited")
+      return
+    }
+    setExistingGRN(grn)
+    grnForm.setFieldsValue({
+      receivedDate: grn.receivedDate ? moment(grn.receivedDate) : moment(),
+      remarks: grn.remarks || "",
+      receivedBy: grn.receivedBy || "",
+    })
+    setGrnItems((grn.items || []).map((it) => {
+      const summaryMatch = poSummary?.find((s) => s.itemId === it.purchaseOrderItemId)
+      const poItemMatch = grnPO?.items?.find((pi) => pi.id === it.purchaseOrderItemId)
+      return {
+        purchaseOrderItemId: it.purchaseOrderItemId,
+        itemName: summaryMatch?.itemName || poItemMatch?.itemName || "",
+        unit: summaryMatch?.unit || poItemMatch?.unit || "",
+        orderedQuantity: it.orderedQuantity ?? summaryMatch?.orderedQuantity ?? poItemMatch?.quantity ?? 0,
+        receivedQuantity: it.receivedQuantity ?? 0,
+        damagedQuantity: it.damagedQuantity ?? 0,
+        remarks: it.remarks || "",
+      }
+    }))
+    setGrnFormMode("form")
+  }
+
+  const handleGRNItemChange = (index: number, field: keyof GRNLineItem, value: any) => {
     const newItems = [...grnItems]
     newItems[index] = { ...newItems[index], [field]: value }
     setGrnItems(newItems)
@@ -333,6 +407,32 @@ const PurchaseOrders = () => {
 
   const handleCreateOrUpdateGRN = async (values: any) => {
     if (!grnPO) return
+    if (!canManageGRNActions) {
+      toast.error("Only an Admin or Accountant can manage GRNs for this purchase order")
+      return
+    }
+
+    if (!isReceivedDateValid(values.receivedDate ? values.receivedDate.toDate() : null)) {
+      toast.error("Received Date must not be more than 1 day in the future or older than 365 days")
+      return
+    }
+
+    // Rows left at 0/0 received & damaged are dropped before validating and submitting (§3.1.2)
+    const submittableItems = getSubmittableGRNLines(grnItems)
+
+    // An edit's own prior contribution is already netted out of the summary's
+    // pendingQuantity, so add it back before validating against the max
+    const extraAllowance = new Map<string, number>()
+    if (existingGRN?.id) {
+      existingGRN.items.forEach((it) => {
+        extraAllowance.set(it.purchaseOrderItemId, it.receivedQuantity || 0)
+      })
+    }
+    const validationError = validateGRNLines(submittableItems, poSummary, extraAllowance)
+    if (validationError) {
+      toast.error(validationError)
+      return
+    }
 
     try {
       setGrnLoading(true)
@@ -341,8 +441,8 @@ const PurchaseOrders = () => {
         receivedBy: values.receivedBy,
         receivedDate: values.receivedDate?.toISOString(),
         remarks: values.remarks || "",
-        items: grnItems.map((item) => ({
-          purchaseOrderItemId: item.poItemId,
+        items: submittableItems.map((item) => ({
+          purchaseOrderItemId: item.purchaseOrderItemId,
           receivedQuantity: item.receivedQuantity || 0,
           damagedQuantity: item.damagedQuantity || 0,
           remarks: item.remarks || "",
@@ -350,27 +450,66 @@ const PurchaseOrders = () => {
       }
 
       if (existingGRN?.id) {
-        await Request.put(`/v1/api/grn/${existingGRN.id}`, payload)
+        await updateGRN(existingGRN.id, payload)
         toast.success("GRN updated successfully")
       } else {
-        await Request.post("/v1/api/grn", payload)
+        await createGRN(payload)
         toast.success("GRN created successfully")
       }
 
-      setGrnModalOpen(false)
-      setGrnPO(null)
-      setGrnItems([])
+      await loadGRNsForPO(grnPO.id)
+      setGrnFormMode("list")
       setExistingGRN(null)
+      setGrnItems([])
       grnForm.resetFields()
     } catch (error) {
       console.log(error)
-      toast.error(existingGRN?.id ? "Failed to update GRN" : "Failed to create GRN")
+      toast.error(getApiErrorMessage(error, existingGRN?.id ? "Failed to update GRN" : "Failed to create GRN"))
     } finally {
       setGrnLoading(false)
     }
   }
 
+  const handleDeleteGRN = async (grn: GRNRecord) => {
+    if (!canManageGRNActions) {
+      toast.error("Only an Admin or Accountant can delete a GRN")
+      return
+    }
+    try {
+      await deleteGRN(grn.id)
+      toast.success("GRN deleted")
+      if (grnPO) await loadGRNsForPO(grnPO.id)
+    } catch (error) {
+      console.log(error)
+      toast.error(getApiErrorMessage(error, "Failed to delete GRN"))
+    }
+  }
+
+  const handleChangeGRNStatus = async (grn: GRNRecord, status: string) => {
+    if (!canManageGRNActions) {
+      toast.error("Only an Admin or Accountant can change a GRN's status")
+      return
+    }
+    try {
+      setGrnStatusUpdatingId(grn.id)
+      setGrnStatusUpdatingTarget(status)
+      await changeGRNStatus(grn.id, status as GRNStatus)
+      toast.success("GRN status updated")
+      if (grnPO) await loadGRNsForPO(grnPO.id)
+    } catch (error) {
+      console.log(error)
+      toast.error(getApiErrorMessage(error, "Failed to update GRN status"))
+    } finally {
+      setGrnStatusUpdatingId(null)
+      setGrnStatusUpdatingTarget(null)
+    }
+  }
+
   const handleCreatePO = async (values: any) => {
+    if (!isPOManager) {
+      toast.error("Only an Admin can create purchase orders")
+      return
+    }
     try {
       if (!selectedProject) {
         toast.error("Please select a project first")
@@ -379,24 +518,28 @@ const PurchaseOrders = () => {
       if (!validateItems(formItems)) return
 
       setCreateLoading(true)
+
+      // Create only ever links a system vendor (§2.1.2) — manual one-off vendor entry is Edit-only
       await Request.post("/v1/api/purchase-orders", {
-        ...values,
-        projectId: selectedProject.id,
+        materialRequestId: values.materialRequestId,
+        vendorId: values.vendorId,
+        notes: values.notes,
         expectedDelivery: values.expectedDelivery?.toISOString(),
         items: formItems.map(item => ({
           itemName: item.itemName,
+          description: item.description || "",
           quantity: item.quantity,
           unit: item.unit,
           unitPrice: item.unitPrice || 0,
           remarks: item.remarks || "",
         })),
       })
-      await getPurchaseOrdersByProject(selectedProject.id)
+      await getPurchaseOrdersByProject(selectedProject.id, statusFilter)
       handleCloseCreateModal()
       toast.success("Purchase order created successfully")
     } catch (error) {
       console.log(error)
-      toast.error("Failed to create purchase order")
+      toast.error(getApiErrorMessage(error, "Failed to create purchase order"))
     } finally {
       setCreateLoading(false)
     }
@@ -409,30 +552,53 @@ const PurchaseOrders = () => {
       setProjects(response.data || [])
     } catch (error) {
       console.log(error)
-      toast.error("Failed to load projects")
+      toast.error(getApiErrorMessage(error, "Failed to load projects"))
     } finally {
       setProjectsLoading(false)
     }
   }
 
-  const getMaterialRequests = async (projectId: string) => {
+  const getVendors = async () => {
+    setVendorsLoading(true)
     try {
-      const response = await Request.get(`/v1/api/material-requests?projectId=${projectId}`)
-      setMaterialRequests(response.data || [])
+      const response = await Request.get("/v1/api/vendors/active")
+      setVendors(response.data || [])
     } catch (error) {
       console.log(error)
+      toast.error(getApiErrorMessage(error, "Failed to load vendors"))
+    } finally {
+      setVendorsLoading(false)
     }
   }
 
-  const getPurchaseOrdersByProject = async (projectId: string) => {
+  // Only APPROVED material requests may be linked to a new PO
+  const getApprovedMaterialRequests = async (projectId: string) => {
+    try {
+      const response = await Request.get(`/v1/api/material-requests?projectId=${projectId}&status=APPROVED`)
+      setMaterialRequests(response.data || [])
+    } catch (error) {
+      console.log(error)
+      toast.error(getApiErrorMessage(error, "Failed to load approved material requests"))
+    }
+  }
+
+  // GET /purchase-orders does not support a projectId filter — fetch the full
+  // (optionally status-filtered) list and scope to the project client-side via
+  // each PO's nested materialRequest.project.id
+  const getPurchaseOrdersByProject = async (projectId: string, status?: string) => {
     if (!projectId) return
     setLoading(true)
     try {
-      const response = await Request.get(`/v1/api/purchase-orders?projectId=${projectId}`)
-      setPurchaseOrders(response.data || [])
+      const params = new URLSearchParams()
+      if (status) params.append("status", status)
+      const query = params.toString()
+      const response = await Request.get(`/v1/api/purchase-orders${query ? `?${query}` : ""}`)
+      const all: PurchaseOrder[] = response.data || []
+      const scoped = all.filter((po: any) => po.materialRequest?.project?.id === projectId)
+      setPurchaseOrders(scoped)
     } catch (error) {
       console.log(error)
-      toast.error("Failed to load purchase orders")
+      toast.error(getApiErrorMessage(error, "Failed to load purchase orders"))
     } finally {
       setLoading(false)
     }
@@ -443,36 +609,125 @@ const PurchaseOrders = () => {
     if (project) {
       setSelectedProject(project)
       await Promise.all([
-        getPurchaseOrdersByProject(projectId),
-        getMaterialRequests(projectId)
+        getPurchaseOrdersByProject(projectId, statusFilter),
+        getApprovedMaterialRequests(projectId)
       ])
     }
   }
 
+  // Re-query with the documented ?status= filter whenever it changes
+  useEffect(() => {
+    if (selectedProject) {
+      getPurchaseOrdersByProject(selectedProject.id, statusFilter)
+    }
+  }, [statusFilter])
+
   const handleUpdateStatus = async (poId: string, status: string) => {
+    if (!isPOManager) {
+      toast.error("Only an Admin can change a purchase order's status")
+      return
+    }
+    setStatusUpdatingId(poId)
+    setStatusUpdatingTarget(status)
     try {
-      await Request.put(`/v1/api/purchase-orders/${poId}`, { status })
-      setPurchaseOrders((prev) => prev.map((po) => (po.id === poId ? { ...po, status } : po)))
+      const response: any = await Request.patch(`/v1/api/purchase-orders/${poId}/status`, { status })
+      const updated = response?.data
+      setPurchaseOrders((prev) =>
+        prev.map((po) => (po.id === poId ? (updated ? { ...po, ...updated } : { ...po, status }) : po))
+      )
       toast.success("Status updated")
     } catch (error) {
       console.log(error)
-      toast.error("Failed to update status")
+      toast.error(getApiErrorMessage(error, "Failed to update status"))
+    } finally {
+      setStatusUpdatingId(null)
+      setStatusUpdatingTarget(null)
     }
   }
 
-  const handleDeletePO = async (poId: string) => {
+  // "Send to Vendor" (APPROVED -> SENT): opens a pre-filled WhatsApp chat and only marks the
+  // PO SENT once that link has opened successfully — mirrors mobile's WhatsApp flow (§2.6).
+  const handleSendToVendor = async (po: PurchaseOrder) => {
+    if (!isPOManager) {
+      toast.error("Only an Admin can change a purchase order's status")
+      return
+    }
+    const vendor = getVendorDisplay(po)
+    if (!vendor.phone) {
+      toast.error("This vendor has no phone number on file — add one before sending")
+      return
+    }
+    const opened = openSendToVendorWhatsApp(
+      {
+        id: po.id,
+        poNumber: po.poNumber,
+        projectName: po.materialRequest?.project?.name,
+        expectedDelivery: po.expectedDelivery,
+        items: po.items.map((item) => ({
+          itemName: item.itemName,
+          quantity: item.quantity,
+          unit: item.unit,
+          unitPrice: item.unitPrice,
+        })),
+      },
+      vendor.phone
+    )
+    if (!opened) {
+      toast.error("Could not open WhatsApp — check the vendor's phone number")
+      return
+    }
+    await handleUpdateStatus(po.id, "SENT")
+  }
+
+  // Renders the "Send to Vendor" transition with the WhatsApp flow above instead of the
+  // default confirm-then-PATCH behavior every other transition uses.
+  const renderPOStatusCustom = (opt: StatusActionOption, po: PurchaseOrder) => {
+    if (opt.special !== "whatsapp") return undefined
+    const disabled = !!opt.disabled || statusUpdatingId === po.id
+    return (
+      <Tooltip title={opt.disabled ? opt.disabledReason : undefined}>
+        <Popconfirm
+          title="Send to Vendor?"
+          description="This opens WhatsApp with a pre-filled message. The order is marked Sent once WhatsApp opens."
+          onConfirm={() => handleSendToVendor(po)}
+          okText="Open WhatsApp"
+          disabled={disabled}
+        >
+          <button
+            type="button"
+            disabled={disabled}
+            className="rounded-lg bg-slate-900 px-3 py-1.5 text-sm font-medium text-white transition-colors hover:bg-slate-800 disabled:opacity-40 disabled:cursor-not-allowed"
+          >
+            {statusUpdatingId === po.id && statusUpdatingTarget === "SENT" ? "..." : opt.label}
+          </button>
+        </Popconfirm>
+      </Tooltip>
+    )
+  }
+
+  const handleDeletePO = async (po: PurchaseOrder) => {
+    const reason = deleteDisabledReason(po)
+    if (reason) {
+      toast.error(reason)
+      return
+    }
     try {
-      await Request.delete(`/v1/api/purchase-orders/${poId}`)
-      setPurchaseOrders((prev) => prev.filter((po) => po.id !== poId))
+      await Request.delete(`/v1/api/purchase-orders/${po.id}`)
+      setPurchaseOrders((prev) => prev.filter((p) => p.id !== po.id))
       toast.success("Purchase order deleted")
       setActionMenuPO(null)
     } catch (error) {
       console.log(error)
-      toast.error("Failed to delete purchase order")
+      toast.error(getApiErrorMessage(error, "Failed to delete purchase order"))
     }
   }
 
   const openEditModal = (po: PurchaseOrder) => {
+    const reason = editDisabledReason(po)
+    if (reason) {
+      toast.error(reason)
+      return
+    }
     setEditingPO(po)
     editForm.setFieldsValue({
       vendorName: po.vendorName,
@@ -480,12 +735,12 @@ const PurchaseOrders = () => {
       vendorEmail: po.vendorEmail,
       vendorAddress: po.vendorAddress,
       notes: po.notes,
-      status: po.status,
       expectedDelivery: po.expectedDelivery ? moment(po.expectedDelivery) : null,
     })
     setEditFormItems(po.items.map(item => ({
       id: item.id,
       itemName: item.itemName,
+      description: item.description || "",
       quantity: item.quantity,
       unit: item.unit,
       unitPrice: item.unitPrice,
@@ -504,31 +759,83 @@ const PurchaseOrders = () => {
 
   const handleEditPO = async (values: any) => {
     if (!editingPO) return
+    const reason = editDisabledReason(editingPO)
+    if (reason) {
+      toast.error(reason)
+      return
+    }
     if (!validateItems(editFormItems)) return
 
     try {
+      // PUT /:id only succeeds while APPROVED and does not accept an items array or a status
+      // field — item changes go through the dedicated item endpoints below, and status only
+      // ever changes via the transition actions (PATCH .../status)
       await Request.put(`/v1/api/purchase-orders/${editingPO.id}`, {
-        ...values,
+        vendorName: values.vendorName,
+        vendorContact: values.vendorContact,
+        vendorEmail: values.vendorEmail,
+        vendorAddress: values.vendorAddress,
+        notes: values.notes,
         expectedDelivery: values.expectedDelivery?.toISOString(),
-        items: editFormItems.map(item => ({
-          id: item.id,
-          itemName: item.itemName,
-          quantity: item.quantity,
-          unit: item.unit,
-          unitPrice: item.unitPrice || 0,
-          remarks: item.remarks || "",
-        })),
       })
+
+      const originalItems = editingPO.items || []
+      const originalById = new Map(originalItems.map((item) => [item.id, item]))
+      const editedIds = new Set(editFormItems.filter((item) => item.id).map((item) => item.id))
+
+      const newItems = editFormItems.filter((item) => !item.id)
+      const changedItems = editFormItems.filter((item) => {
+        if (!item.id) return false
+        const original = originalById.get(item.id)
+        if (!original) return false
+        return (
+          original.itemName !== item.itemName ||
+          (original.description || "") !== (item.description || "") ||
+          original.quantity !== item.quantity ||
+          original.unit !== item.unit ||
+          original.unitPrice !== item.unitPrice ||
+          (original.remarks || "") !== (item.remarks || "")
+        )
+      })
+      const removedItems = originalItems.filter((item) => item.id && !editedIds.has(item.id))
+
+      await Promise.all([
+        ...newItems.map((item) =>
+          Request.post(`/v1/api/purchase-orders/${editingPO.id}/items`, {
+            itemName: item.itemName,
+            description: item.description || "",
+            quantity: item.quantity,
+            unit: item.unit,
+            unitPrice: item.unitPrice || 0,
+            remarks: item.remarks || "",
+          })
+        ),
+        ...changedItems.map((item) =>
+          Request.put(`/v1/api/purchase-orders/items/${item.id}`, {
+            itemName: item.itemName,
+            description: item.description || "",
+            quantity: item.quantity,
+            unit: item.unit,
+            unitPrice: item.unitPrice || 0,
+            remarks: item.remarks || "",
+          })
+        ),
+        ...removedItems.map((item) => Request.delete(`/v1/api/purchase-orders/items/${item.id}`)),
+      ])
+
+      // Re-fetch the canonical record so local state reflects backend-assigned item ids/totals
+      const refreshed: any = await Request.get(`/v1/api/purchase-orders/${editingPO.id}`)
+      const updatedPO = refreshed?.data
       setPurchaseOrders((prev) =>
         prev.map((po) =>
           po.id === editingPO.id
-            ? {
+            ? (updatedPO || {
                 ...po,
                 ...values,
                 expectedDelivery: values.expectedDelivery?.toISOString(),
                 items: editFormItems,
                 totalAmount: editFormItems.reduce((sum, item) => sum + (item.quantity * item.unitPrice), 0),
-              }
+              })
             : po
         )
       )
@@ -539,7 +846,7 @@ const PurchaseOrders = () => {
       setEditFormItems([])
     } catch (error) {
       console.log(error)
-      toast.error("Failed to update purchase order")
+      toast.error(getApiErrorMessage(error, "Failed to update purchase order"))
     }
   }
 
@@ -620,7 +927,41 @@ const PurchaseOrders = () => {
 
   useEffect(() => {
     getProjects()
+    getVendors()
   }, [])
+
+  // Consume the "Generate PO" cross-link from Material Requests (navigate(..., { state })) —
+  // auto-select the project and open the Create modal pre-filled with that request's items.
+  const consumedNavStateRef = useRef(false)
+  useEffect(() => {
+    if (consumedNavStateRef.current) return
+    const state = location.state as { materialRequest?: { id: string; items?: any[] }; projectId?: string } | null
+    if (!state?.projectId || projects.length === 0) return
+    consumedNavStateRef.current = true
+    ;(async () => {
+      await handleSelectProject(state.projectId as string)
+      if (state.materialRequest) {
+        form.setFieldsValue({ materialRequestId: state.materialRequest.id })
+        if (state.materialRequest.items) {
+          setFormItems(
+            state.materialRequest.items.map((item: any) => ({
+              itemName: item.itemName,
+              description: "",
+              quantity: item.quantity,
+              unit: item.unit,
+              unitPrice: item.estimatedCost || 0,
+              totalPrice: (item.quantity || 0) * (item.estimatedCost || 0),
+              remarks: item.remarks || "",
+            }))
+          )
+        }
+        setCreateModalOpen(true)
+      }
+    })()
+    // Intentionally only re-runs once projects finish loading — consumedNavStateRef guards
+    // against re-firing, and location/form/handleSelectProject are stable for this purpose
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [projects.length])
 
   // Filter POs
   const filteredPOs = purchaseOrders.filter((po) => {
@@ -641,16 +982,12 @@ const PurchaseOrders = () => {
 
   // Stats
   const totalPOs = purchaseOrders.length
-  const draftPOs = purchaseOrders.filter((po) => po.status?.toUpperCase() === "DRAFT").length
-  const confirmedPOs = purchaseOrders.filter((po) => po.status?.toUpperCase() === "CONFIRMED").length
+  const sentPOs = purchaseOrders.filter((po) => po.status?.toUpperCase() === "SENT").length
+  const approvedPOs = purchaseOrders.filter((po) => po.status?.toUpperCase() === "APPROVED").length
   const totalValue = purchaseOrders.reduce((sum, po) => {
     const poTotal = po.items?.reduce((itemSum, item) => itemSum + (item.quantity * item.unitPrice), 0) || 0
     return sum + poTotal
   }, 0)
-
-  const canCreatePOs = permissions.find((p: any) => p.name === "create_purchase_orders") || permissions.find((p: any) => p.name === "create_tasks") || permissions.find((p: any) => p.name === "view_projects")
-  const canEditPOs = permissions.find((p: any) => p.name === "edit_purchase_orders") || permissions.find((p: any) => p.name === "edit_tasks") || permissions.find((p: any) => p.name === "view_projects")
-  const canDeletePOs = permissions.find((p: any) => p.name === "delete_purchase_orders") || permissions.find((p: any) => p.name === "delete_tasks")
 
   const renderItemsForm = (
     items: POItem[],
@@ -677,6 +1014,7 @@ const PurchaseOrders = () => {
           <thead className="bg-gray-50">
             <tr>
               <th className="px-3 py-2 text-left text-xs font-medium text-gray-500 uppercase">Item Name *</th>
+              <th className="px-3 py-2 text-left text-xs font-medium text-gray-500 uppercase w-32">Description</th>
               <th className="px-3 py-2 text-left text-xs font-medium text-gray-500 uppercase w-20">Qty *</th>
               <th className="px-3 py-2 text-left text-xs font-medium text-gray-500 uppercase w-28">Unit</th>
               <th className="px-3 py-2 text-left text-xs font-medium text-gray-500 uppercase w-28">Unit Price</th>
@@ -697,6 +1035,14 @@ const PurchaseOrders = () => {
                   />
                 </td>
                 <td className="px-2 py-2">
+                  <Input
+                    placeholder="Description"
+                    value={item.description}
+                    onChange={(e) => onChange(index, "description", e.target.value)}
+                    size="small"
+                  />
+                </td>
+                <td className="px-2 py-2">
                   <InputNumber
                     placeholder="Qty"
                     value={item.quantity}
@@ -707,11 +1053,9 @@ const PurchaseOrders = () => {
                   />
                 </td>
                 <td className="px-2 py-2">
-                  <Select
-                    placeholder="Unit"
+                  <UnitSelect
                     value={item.unit}
-                    onChange={(val) => onChange(index, "unit", val)}
-                    options={UNIT_OPTIONS}
+                    onChange={(val) => onChange(index, "unit", val || "")}
                     className="w-full"
                     size="small"
                   />
@@ -755,7 +1099,7 @@ const PurchaseOrders = () => {
           </tbody>
           <tfoot className="bg-gray-50">
             <tr>
-              <td colSpan={4} className="px-3 py-2 text-right text-sm font-medium text-gray-700">Grand Total:</td>
+              <td colSpan={5} className="px-3 py-2 text-right text-sm font-medium text-gray-700">Grand Total:</td>
               <td className="px-2 py-2 text-right text-base font-bold text-indigo-600">
                 {formatCurrency(items.reduce((sum, item) => sum + ((item.quantity || 0) * (item.unitPrice || 0)), 0))}
               </td>
@@ -799,7 +1143,7 @@ const PurchaseOrders = () => {
                 options={projects.map((p) => ({ label: p.name, value: p.id }))}
                 suffixIcon={<FiChevronDown className="text-gray-400" />}
               />
-              {selectedProject && canCreatePOs && (
+              {selectedProject && isPOManager && (
                 <button
                   onClick={() => setCreateModalOpen(true)}
                   className="inline-flex items-center gap-2 rounded-lg bg-slate-900 px-4 py-2.5 text-sm font-medium text-white transition-colors hover:bg-slate-800"
@@ -842,12 +1186,12 @@ const PurchaseOrders = () => {
               </div>
               <div className="rounded-xl border border-gray-200 bg-white p-4 shadow-sm">
                 <div className="flex items-center gap-3">
-                  <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-gray-100">
-                    <span className="h-3 w-3 rounded-full bg-gray-500" />
+                  <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-blue-50">
+                    <span className="h-3 w-3 rounded-full bg-blue-500" />
                   </div>
                   <div>
-                    <p className="text-2xl font-bold text-gray-600">{draftPOs}</p>
-                    <p className="text-xs text-gray-500">Drafts</p>
+                    <p className="text-2xl font-bold text-blue-600">{sentPOs}</p>
+                    <p className="text-xs text-gray-500">Sent</p>
                   </div>
                 </div>
               </div>
@@ -857,8 +1201,8 @@ const PurchaseOrders = () => {
                     <span className="h-3 w-3 rounded-full bg-emerald-500" />
                   </div>
                   <div>
-                    <p className="text-2xl font-bold text-emerald-600">{confirmedPOs}</p>
-                    <p className="text-xs text-gray-500">Confirmed</p>
+                    <p className="text-2xl font-bold text-emerald-600">{approvedPOs}</p>
+                    <p className="text-xs text-gray-500">Approved</p>
                   </div>
                 </div>
               </div>
@@ -924,7 +1268,7 @@ const PurchaseOrders = () => {
                   image={Empty.PRESENTED_IMAGE_SIMPLE}
                   description={searchTerm || statusFilter ? "No purchase orders match your filters" : "No purchase orders yet"}
                 >
-                  {canCreatePOs && !searchTerm && !statusFilter && (
+                  {isPOManager && !searchTerm && !statusFilter && (
                     <button
                       onClick={() => setCreateModalOpen(true)}
                       className="inline-flex items-center gap-2 rounded-lg bg-slate-900 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-slate-800"
@@ -946,8 +1290,9 @@ const PurchaseOrders = () => {
 
                 {/* PO Cards */}
                 {filteredPOs.map((po) => {
-                  const statusConfig = STATUS_CONFIG[po.status?.toUpperCase() || "DRAFT"] || STATUS_CONFIG.DRAFT
+                  const statusConfig = STATUS_CONFIG[po.status?.toUpperCase() || "APPROVED"] || STATUS_CONFIG.APPROVED
                   const totalAmount = po.items?.reduce((sum, item) => sum + (item.quantity * item.unitPrice), 0) || 0
+                  const vendorDisplay = getVendorDisplay(po)
 
                   return (
                     <div
@@ -975,8 +1320,8 @@ const PurchaseOrders = () => {
                                 </span>
                               </div>
                               <p className="mt-1 text-sm text-gray-600">
-                                <span className="font-medium">{po.vendorName}</span>
-                                {po.vendorContact && <span className="text-gray-400 ml-2">• {po.vendorContact}</span>}
+                                <span className="font-medium">{vendorDisplay.name}</span>
+                                {vendorDisplay.phone && <span className="text-gray-400 ml-2">• {vendorDisplay.phone}</span>}
                               </p>
                             </div>
 
@@ -1006,34 +1351,38 @@ const PurchaseOrders = () => {
                                       <FiPrinter size={16} className="text-gray-400" />
                                       Print PO
                                     </button>
-                                    <button
-                                      onClick={() => openGRNModal(po)}
-                                      className="flex w-full items-center gap-3 px-4 py-2.5 text-left text-sm text-gray-700 hover:bg-gray-50"
-                                    >
-                                      <FiPackage size={16} className="text-gray-400" />
-                                      Record GRN
-                                    </button>
-                                    {canEditPOs && (
+                                    {canManageGRNActions && (
+                                      <button
+                                        onClick={() => openGRNModal(po)}
+                                        disabled={!canCreateGRNForPurchaseOrder(po)}
+                                        title={!canCreateGRNForPurchaseOrder(po) ? "GRN can only be recorded while SENT, APPROVED, or PARTIALLY_RECEIVED" : undefined}
+                                        className="flex w-full items-center gap-3 px-4 py-2.5 text-left text-sm text-gray-700 hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent"
+                                      >
+                                        <FiPackage size={16} className="text-gray-400" />
+                                        Record GRN
+                                      </button>
+                                    )}
+                                    <Tooltip title={editDisabledReason(po)} placement="left">
                                       <button
                                         onClick={() => openEditModal(po)}
-                                        className="flex w-full items-center gap-3 px-4 py-2.5 text-left text-sm text-gray-700 hover:bg-gray-50"
+                                        disabled={!!editDisabledReason(po)}
+                                        className="flex w-full items-center gap-3 px-4 py-2.5 text-left text-sm text-gray-700 hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent"
                                       >
                                         <FiEdit2 size={16} className="text-gray-400" />
                                         Edit PO
                                       </button>
-                                    )}
-                                    {canDeletePOs && (
-                                      <>
-                                        <div className="my-1 border-t border-gray-100" />
-                                        <button
-                                          onClick={() => handleDeletePO(po.id)}
-                                          className="flex w-full items-center gap-3 px-4 py-2.5 text-left text-sm text-red-600 hover:bg-red-50"
-                                        >
-                                          <FiTrash2 size={16} />
-                                          Delete PO
-                                        </button>
-                                      </>
-                                    )}
+                                    </Tooltip>
+                                    <div className="my-1 border-t border-gray-100" />
+                                    <Tooltip title={deleteDisabledReason(po)} placement="left">
+                                      <button
+                                        onClick={() => handleDeletePO(po)}
+                                        disabled={!!deleteDisabledReason(po)}
+                                        className="flex w-full items-center gap-3 px-4 py-2.5 text-left text-sm text-red-600 hover:bg-red-50 disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent"
+                                      >
+                                        <FiTrash2 size={16} />
+                                        Delete PO
+                                      </button>
+                                    </Tooltip>
                                   </div>
                                 </>
                               )}
@@ -1081,26 +1430,18 @@ const PurchaseOrders = () => {
                       {/* PO Footer - Status Controls */}
                       <div className="flex flex-wrap items-center justify-between gap-3 border-t border-gray-100 bg-gray-50/50 px-4 py-3">
                         <div className="flex items-center gap-2">
-                          {/* Status Dropdown */}
-                          <div className="flex items-center gap-2 rounded-lg border border-gray-200 bg-white px-1 py-1">
-                            {/* <span style={{ width: 10, height: 10, borderRadius: '50%', backgroundColor: statusConfig.dotColor, display: 'inline-block', marginLeft: 8 }} /> */}
-                            <Select
-                              value={po.status || "DRAFT"}
-                              onChange={(value) => handleUpdateStatus(po.id, value)}
-                              size="small"
-                              variant="borderless"
-                              style={{ minWidth: 126 }}
-                              options={STATUS_OPTIONS.map((s) => ({
-                                label: (
-                                  <span className="flex items-center gap-2">
-                                    <span style={{ width: 8, height: 8, borderRadius: '50%', backgroundColor: s.color, display: 'inline-block' }} />
-                                    {s.label}
-                                  </span>
-                                ),
-                                value: s.value,
-                              }))}
-                            />
-                          </div>
+                          {/* Contextual status actions — only the valid next-states for the current status (§2.2) */}
+                          <StatusActionButtons
+                            options={getTransitions(PO_TRANSITIONS, po.status).map((t) => ({
+                              ...t,
+                              disabled: !isPOManager,
+                              disabledReason: "Only an Admin can change a purchase order's status",
+                            }))}
+                            updatingStatus={statusUpdatingId === po.id ? statusUpdatingTarget : undefined}
+                            onTransition={(status) => handleUpdateStatus(po.id, status)}
+                            renderCustom={(opt) => renderPOStatusCustom(opt, po)}
+                            emptyText="No further actions"
+                          />
                         </div>
 
                         {/* Action Buttons */}
@@ -1119,13 +1460,18 @@ const PurchaseOrders = () => {
                             <FiEye size={14} />
                             View
                           </button>
-                          <button
-                            onClick={() => openGRNModal(po)}
-                            className="flex items-center gap-2 rounded-lg border border-gray-200 bg-white px-3 py-1.5 text-sm font-medium text-gray-700 transition-colors hover:bg-gray-50"
-                          >
-                            <FiPackage size={14} />
-                            GRN
-                          </button>
+                          {canManageGRNActions && (
+                            <Tooltip title={!canCreateGRNForPurchaseOrder(po) ? "GRN can only be recorded while SENT, APPROVED, or PARTIALLY_RECEIVED" : undefined}>
+                              <button
+                                onClick={() => openGRNModal(po)}
+                                disabled={!canCreateGRNForPurchaseOrder(po)}
+                                className="flex items-center gap-2 rounded-lg border border-gray-200 bg-white px-3 py-1.5 text-sm font-medium text-gray-700 transition-colors hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-white"
+                              >
+                                <FiPackage size={14} />
+                                GRN
+                              </button>
+                            </Tooltip>
+                          )}
                         </div>
                       </div>
                     </div>
@@ -1146,43 +1492,45 @@ const PurchaseOrders = () => {
         width={1000}
       >
         <Form form={form} layout="vertical" onFinish={handleCreatePO} className="mt-4">
-          {/* Link to Material Request */}
-          <Form.Item label="Link to Material Request (Optional)" name="materialRequestId">
+          {/* Link to Material Request — required, and restricted to APPROVED requests */}
+          <Form.Item
+            label="Material Request"
+            name="materialRequestId"
+            rules={[{ required: true, message: "Please select an approved material request" }]}
+          >
             <Select
-              placeholder="Select a material request to auto-fill items"
+              placeholder="Select an approved material request to auto-fill items"
               options={materialRequests.map((mr) => ({ label: mr.title, value: mr.id }))}
               onChange={handleMaterialRequestChange}
-              allowClear
+              notFoundContent={materialRequests.length === 0 ? "No approved material requests for this project" : undefined}
             />
           </Form.Item>
 
-          {/* Vendor Information */}
+          {/* Vendor Information — Create only allows picking a system vendor; manual one-off
+              vendor entry is reserved for Edit (mirrors mobile's CreatePurchaseOrderScreen, §2.1.2) */}
           <div className="rounded-lg border border-gray-200 bg-gray-50 p-4 mb-4">
             <h4 className="text-sm font-semibold text-gray-700 mb-3 flex items-center gap-2">
               <FiUser size={16} />
               Vendor Information
             </h4>
-            <div className="grid grid-cols-2 gap-4">
-              <Form.Item label="Vendor Name" name="vendorName" rules={[{ required: true, message: "Please enter vendor name" }]}>
+
+            <Form.Item
+              label="Vendor"
+              name="vendorId"
+              rules={[{ required: true, message: "Please select a vendor" }]}
+            >
               <Select
-              placeholder="Select a Vendor Name"
-              // options={materialRequests.map((mr) => ({ label: mr.title, value: mr.id }))}
-              // onChange={handleMaterialRequestChange}
-              allowClear
-            />
-              </Form.Item>
-              <Form.Item label="Contact Number" name="vendorContact">
-                <Input placeholder="Enter contact number" prefix={<FiPhone className="text-gray-400" size={14} />} />
-              </Form.Item>
-              <Form.Item label="Email" name="vendorEmail">
-                <Input placeholder="Enter email address" prefix={<FiMail className="text-gray-400" size={14} />} />
-              </Form.Item>
-              <Form.Item label="Expected Delivery" name="expectedDelivery">
-                <DatePicker className="w-full" placeholder="Select expected delivery date" />
-              </Form.Item>
-            </div>
-            <Form.Item label="Address" name="vendorAddress" className="mb-0">
-              <Input.TextArea rows={2} placeholder="Enter vendor address" />
+                placeholder="Select an active vendor"
+                loading={vendorsLoading}
+                showSearch
+                filterOption={(input, option) => (option?.label as string)?.toLowerCase().includes(input.toLowerCase())}
+                options={vendors.map((v) => ({ label: v.name, value: v.id }))}
+                notFoundContent={vendors.length === 0 ? "No active/approved vendors found" : undefined}
+              />
+            </Form.Item>
+
+            <Form.Item label="Expected Delivery" name="expectedDelivery" className="mb-0 mt-4">
+              <DatePicker className="w-full" placeholder="Select expected delivery date" />
             </Form.Item>
           </div>
 
@@ -1244,15 +1592,9 @@ const PurchaseOrders = () => {
               <Form.Item label="Expected Delivery" name="expectedDelivery">
                 <DatePicker className="w-full" placeholder="Select expected delivery date" />
               </Form.Item>
-              <Form.Item label="Status" name="status">
-                <Select
-                  options={STATUS_OPTIONS.map((s) => ({
-                    label: renderStatusOption(s.label, s.color),
-                    value: s.value,
-                  }))}
-                />
-              </Form.Item>
             </div>
+            {/* Status is intentionally not editable here — it only ever changes via the
+                transition actions (list/view), never through this general edit form (§2.2) */}
             <Form.Item label="Address" name="vendorAddress" className="mb-0">
               <Input.TextArea rows={2} placeholder="Enter vendor address" />
             </Form.Item>
@@ -1306,10 +1648,25 @@ const PurchaseOrders = () => {
                 <h3 className="text-xl font-bold text-gray-900">{viewingPO.poNumber || `PO-${viewingPO.id.slice(0, 8)}`}</h3>
                 <p className="text-sm text-gray-500">Created {formatDate(viewingPO.createdAt)}</p>
               </div>
-              <span className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-sm font-medium ${STATUS_CONFIG[viewingPO.status?.toUpperCase() || "DRAFT"]?.bgColor} ${STATUS_CONFIG[viewingPO.status?.toUpperCase() || "DRAFT"]?.color}`}>
-                <span className={`h-2 w-2 rounded-full ${STATUS_CONFIG[viewingPO.status?.toUpperCase() || "DRAFT"]?.dotColor}`} />
-                {STATUS_CONFIG[viewingPO.status?.toUpperCase() || "DRAFT"]?.label}
+              <span className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-sm font-medium ${STATUS_CONFIG[viewingPO.status?.toUpperCase() || "APPROVED"]?.bgColor} ${STATUS_CONFIG[viewingPO.status?.toUpperCase() || "APPROVED"]?.color}`}>
+                <span className={`h-2 w-2 rounded-full ${STATUS_CONFIG[viewingPO.status?.toUpperCase() || "APPROVED"]?.dotColor}`} />
+                {STATUS_CONFIG[viewingPO.status?.toUpperCase() || "APPROVED"]?.label}
               </span>
+            </div>
+
+            {/* Contextual status actions — mirrors mobile's PurchaseOrderDetailScreen (§2.2) */}
+            <div className="rounded-lg border border-gray-200 p-3">
+              <StatusActionButtons
+                options={getTransitions(PO_TRANSITIONS, viewingPO.status).map((t) => ({
+                  ...t,
+                  disabled: !isPOManager,
+                  disabledReason: "Only an Admin can change a purchase order's status",
+                }))}
+                updatingStatus={statusUpdatingId === viewingPO.id ? statusUpdatingTarget : undefined}
+                onTransition={(status) => handleUpdateStatus(viewingPO.id, status)}
+                renderCustom={(opt) => renderPOStatusCustom(opt, viewingPO)}
+                emptyText="No further status actions available"
+              />
             </div>
 
             {/* Vendor Info */}
@@ -1318,18 +1675,18 @@ const PurchaseOrders = () => {
               <div className="grid grid-cols-2 gap-4 text-sm">
                 <div className="flex items-center gap-2">
                   <FiUser className="text-gray-400" size={16} />
-                  <span className="font-medium">{viewingPO.vendorName}</span>
+                  <span className="font-medium">{getVendorDisplay(viewingPO).name}</span>
                 </div>
-                {viewingPO.vendorContact && (
+                {getVendorDisplay(viewingPO).phone && (
                   <div className="flex items-center gap-2">
                     <FiPhone className="text-gray-400" size={16} />
-                    <span>{viewingPO.vendorContact}</span>
+                    <span>{getVendorDisplay(viewingPO).phone}</span>
                   </div>
                 )}
-                {viewingPO.vendorEmail && (
+                {getVendorDisplay(viewingPO).email && (
                   <div className="flex items-center gap-2">
                     <FiMail className="text-gray-400" size={16} />
-                    <span>{viewingPO.vendorEmail}</span>
+                    <span>{getVendorDisplay(viewingPO).email}</span>
                   </div>
                 )}
                 {viewingPO.expectedDelivery && (
@@ -1338,10 +1695,10 @@ const PurchaseOrders = () => {
                     <span>Expected: {formatDate(viewingPO.expectedDelivery)}</span>
                   </div>
                 )}
-                {viewingPO.vendorAddress && (
+                {getVendorDisplay(viewingPO).address && (
                   <div className="col-span-2 flex items-start gap-2">
                     <FiMapPin className="text-gray-400 mt-0.5" size={16} />
-                    <span>{viewingPO.vendorAddress}</span>
+                    <span>{getVendorDisplay(viewingPO).address}</span>
                   </div>
                 )}
               </div>
@@ -1356,6 +1713,7 @@ const PurchaseOrders = () => {
                     <tr>
                       <th className="px-4 py-3 text-left text-xs font-medium uppercase tracking-wider text-gray-500">#</th>
                       <th className="px-4 py-3 text-left text-xs font-medium uppercase tracking-wider text-gray-500">Item</th>
+                      <th className="px-4 py-3 text-left text-xs font-medium uppercase tracking-wider text-gray-500">Description</th>
                       <th className="px-4 py-3 text-center text-xs font-medium uppercase tracking-wider text-gray-500">Qty</th>
                       <th className="px-4 py-3 text-center text-xs font-medium uppercase tracking-wider text-gray-500">Unit</th>
                       <th className="px-4 py-3 text-right text-xs font-medium uppercase tracking-wider text-gray-500">Unit Price</th>
@@ -1367,6 +1725,7 @@ const PurchaseOrders = () => {
                       <tr key={idx}>
                         <td className="whitespace-nowrap px-4 py-3 text-sm text-gray-500">{idx + 1}</td>
                         <td className="whitespace-nowrap px-4 py-3 text-sm font-medium text-gray-900">{item.itemName}</td>
+                        <td className="px-4 py-3 text-sm text-gray-500">{item.description || "—"}</td>
                         <td className="whitespace-nowrap px-4 py-3 text-center text-sm text-gray-700">{item.quantity}</td>
                         <td className="whitespace-nowrap px-4 py-3 text-center text-sm text-gray-500">{UNIT_OPTIONS.find(u => u.value === item.unit)?.label || item.unit}</td>
                         <td className="whitespace-nowrap px-4 py-3 text-right text-sm text-gray-700">{formatCurrency(item.unitPrice)}</td>
@@ -1376,7 +1735,7 @@ const PurchaseOrders = () => {
                   </tbody>
                   <tfoot className="bg-gray-50">
                     <tr>
-                      <td colSpan={5} className="px-4 py-3 text-right text-sm font-semibold text-gray-900">Grand Total</td>
+                      <td colSpan={6} className="px-4 py-3 text-right text-sm font-semibold text-gray-900">Grand Total</td>
                       <td className="whitespace-nowrap px-4 py-3 text-right text-sm font-bold text-indigo-600">
                         {formatCurrency(viewingPO.items?.reduce((sum, item) => sum + (item.quantity * item.unitPrice), 0) || 0)}
                       </td>
@@ -1412,28 +1771,34 @@ const PurchaseOrders = () => {
                 <FiPrinter size={16} />
                 Print
               </button>
-              <button
-                onClick={() => {
-                  setViewModalOpen(false)
-                  openGRNModal(viewingPO)
-                }}
-                className="inline-flex items-center gap-2 rounded-lg border border-gray-200 px-4 py-2 text-sm font-medium text-gray-700 transition-colors hover:bg-gray-50"
-              >
-                <FiPackage size={16} />
-                Record GRN
-              </button>
-              {canEditPOs && (
+              {canManageGRNActions && (
+                <Tooltip title={!canCreateGRNForPurchaseOrder(viewingPO) ? "GRN can only be recorded while SENT, APPROVED, or PARTIALLY_RECEIVED" : undefined}>
+                  <button
+                    onClick={() => {
+                      setViewModalOpen(false)
+                      openGRNModal(viewingPO)
+                    }}
+                    disabled={!canCreateGRNForPurchaseOrder(viewingPO)}
+                    className="inline-flex items-center gap-2 rounded-lg border border-gray-200 px-4 py-2 text-sm font-medium text-gray-700 transition-colors hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-40"
+                  >
+                    <FiPackage size={16} />
+                    Record GRN
+                  </button>
+                </Tooltip>
+              )}
+              <Tooltip title={editDisabledReason(viewingPO)}>
                 <button
                   onClick={() => {
                     setViewModalOpen(false)
                     openEditModal(viewingPO)
                   }}
-                  className="inline-flex items-center gap-2 rounded-lg bg-slate-900 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-slate-800"
+                  disabled={!!editDisabledReason(viewingPO)}
+                  className="inline-flex items-center gap-2 rounded-lg bg-slate-900 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-40"
                 >
                   <FiEdit2 size={16} />
                   Edit PO
                 </button>
-              )}
+              </Tooltip>
             </div>
           </div>
         )}
@@ -1441,159 +1806,286 @@ const PurchaseOrders = () => {
 
       {/* GRN Modal */}
       <Modal
-        title="Goods Receiving Note (GRN)"
+        title={
+          grnFormMode === "list"
+            ? "Goods Receiving Notes (GRN)"
+            : existingGRN?.id
+            ? "Edit GRN"
+            : "New GRN"
+        }
         open={grnModalOpen}
-        onCancel={() => {
-          setGrnModalOpen(false)
-          setGrnPO(null)
-          setGrnItems([])
-          setExistingGRN(null)
-          grnForm.resetFields()
-        }}
+        onCancel={closeGRNModal}
         footer={null}
         width={1000}
       >
         {grnPO && (
-          <Form form={grnForm} layout="vertical" onFinish={handleCreateOrUpdateGRN} className="mt-4">
-            <div className="grid grid-cols-2 gap-4 mb-4">
-              <Form.Item label="PO Number">
-                <Input value={grnPO.poNumber || `PO-${grnPO.id.slice(0, 8)}`} disabled />
-              </Form.Item>
-              <Form.Item label="Vendor">
-                <Input value={grnPO.vendorName} disabled />
-              </Form.Item>
-              <Form.Item
-                label="GRN Date"
-                name="receivedDate"
-                rules={[{ required: true, message: "Please select GRN date" }]}
-              >
-                <DatePicker className="w-full" />
-              </Form.Item>
-              <Form.Item
-                label="Received By"
-                name="receivedBy"
-                rules={[{ required: true, message: "Please enter who received the goods" }]}
-              >
-                <Input placeholder="Enter receiver name" />
-              </Form.Item>
-            </div>
-            <Form.Item label="Remarks" name="remarks" className="mb-4">
-              <Input.TextArea rows={2} placeholder="Overall remarks for this GRN" />
-            </Form.Item>
-
-            <div className="space-y-3">
-              <div className="flex items-center justify-between">
-                <label className="text-sm font-medium text-gray-700 flex items-center gap-2">
-                  <FiPackage size={16} className="text-gray-400" />
-                  GRN Items
-                </label>
-                <span className="text-xs text-gray-500">
-                  Enter received and damaged quantities for each ordered item
-                </span>
+          <div className="mt-4">
+            <div className="grid grid-cols-2 gap-4 mb-4 text-sm">
+              <div>
+                <span className="text-gray-500">PO Number: </span>
+                <span className="font-medium">{grnPO.poNumber || `PO-${grnPO.id.slice(0, 8)}`}</span>
               </div>
+              <div>
+                <span className="text-gray-500">Vendor: </span>
+                <span className="font-medium">{grnPO.vendorName}</span>
+              </div>
+            </div>
 
-              <div className="border border-gray-200 rounded-lg overflow-hidden">
-                <table className="w-full">
-                  <thead className="bg-gray-50">
-                    <tr>
-                      <th className="px-3 py-2 text-left text-xs font-medium text-gray-500 uppercase">
-                        Item
-                      </th>
-                      <th className="px-3 py-2 text-center text-xs font-medium text-gray-500 uppercase w-20">
-                        Ordered
-                      </th>
-                      <th className="px-3 py-2 text-center text-xs font-medium text-gray-500 uppercase w-24">
-                        Received
-                      </th>
-                      <th className="px-3 py-2 text-center text-xs font-medium text-gray-500 uppercase w-24">
-                        Damaged
-                      </th>
-                      <th className="px-3 py-2 text-center text-xs font-medium text-gray-500 uppercase w-24">
-                        Net Received
-                      </th>
-                      <th className="px-3 py-2 text-left text-xs font-medium text-gray-500 uppercase w-40">
-                        Item Remarks
-                      </th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-gray-100 bg-white">
-                    {grnItems.map((item, index) => {
-                      const netReceived =
-                        (item.receivedQuantity || 0) - (item.damagedQuantity || 0)
+            {grnFormMode === "list" ? (
+              <div className="space-y-5">
+                <div className="flex items-center justify-between">
+                  <h4 className="text-sm font-semibold text-gray-900">Existing GRNs ({poGRNs.length})</h4>
+                  <Tooltip title={
+                    !canManageGRNActions
+                      ? "Only an Admin or Accountant can create a GRN"
+                      : (poSummary && poSummary.every((s) => s.pendingQuantity <= 0))
+                        ? "All items on this PO have already been fully received"
+                        : undefined
+                  }>
+                    <button
+                      type="button"
+                      onClick={startNewGRN}
+                      disabled={!canManageGRNActions || !poSummary || poSummary.every((s) => s.pendingQuantity <= 0)}
+                      className="inline-flex items-center gap-2 rounded-lg bg-slate-900 px-3 py-1.5 text-sm font-medium text-white transition-colors hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-40"
+                    >
+                      <FiPlus size={14} />
+                      New GRN
+                    </button>
+                  </Tooltip>
+                </div>
 
+                {grnListLoading ? (
+                  <Skeleton active paragraph={{ rows: 3 }} />
+                ) : poGRNs.length === 0 ? (
+                  <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="No GRNs recorded yet for this PO" />
+                ) : (
+                  <div className="border border-gray-200 rounded-lg divide-y divide-gray-100">
+                    {poGRNs.map((grn) => {
+                      const grnBadge = GRN_STATUS_BADGE[grn.status] || GRN_STATUS_BADGE.PENDING
                       return (
-                        <tr key={index}>
-                          <td className="px-3 py-2 text-sm text-gray-800">
-                            {item.itemName}
-                          </td>
-                          <td className="px-3 py-2 text-center text-sm text-gray-600">
-                            {item.orderedQuantity}
-                          </td>
-                          <td className="px-3 py-2">
-                            <InputNumber
-                              min={0}
-                              value={item.receivedQuantity}
-                              onChange={(val) =>
-                                handleGRNItemChange(index, "receivedQuantity", val || 0)
-                              }
-                              className="w-full"
-                              size="small"
-                            />
-                          </td>
-                          <td className="px-3 py-2">
-                            <InputNumber
-                              min={0}
-                              value={item.damagedQuantity}
-                              onChange={(val) =>
-                                handleGRNItemChange(index, "damagedQuantity", val || 0)
-                              }
-                              className="w-full"
-                              size="small"
-                            />
-                          </td>
-                          <td className="px-3 py-2 text-center text-sm font-medium text-gray-800">
-                            {netReceived}
-                          </td>
-                          <td className="px-3 py-2">
-                            <Input
-                              placeholder="Item remarks"
-                              value={item.remarks}
-                              onChange={(e) =>
-                                handleGRNItemChange(index, "remarks", e.target.value)
-                              }
-                              size="small"
-                            />
-                          </td>
-                        </tr>
+                      <div key={grn.id} className="flex items-center justify-between px-4 py-3">
+                        <div>
+                          <p className="text-sm font-medium text-gray-900">{grn.grnNumber || `GRN-${grn.id.slice(0, 8)}`}</p>
+                          <p className="text-xs text-gray-500">
+                            {formatDate(grn.receivedDate)} · Received by {grn.receivedBy || "—"}
+                          </p>
+                        </div>
+                        <div className="flex items-center gap-3">
+                          <span className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium ${grnBadge.bgColor} ${grnBadge.color}`}>
+                            <span className="w-2 h-2 rounded-full" style={{ backgroundColor: grnBadge.dotColor }} />
+                            {grnBadge.label}
+                          </span>
+                          {/* Contextual status actions — only the valid next-states for the current status (§3.2) */}
+                          <StatusActionButtons
+                            variant="link"
+                            options={getTransitions(GRN_TRANSITIONS, grn.status).map((t) => ({
+                              ...t,
+                              disabled: !canManageGRNActions,
+                              disabledReason: "Only an Admin or Accountant can change a GRN's status",
+                            }))}
+                            updatingStatus={grnStatusUpdatingId === grn.id ? grnStatusUpdatingTarget : undefined}
+                            onTransition={(status) => handleChangeGRNStatus(grn, status)}
+                          />
+                          <Tooltip title={grn.status !== "PENDING" ? "Only a PENDING GRN can be edited" : undefined}>
+                            <button
+                              type="button"
+                              onClick={() => startEditGRN(grn)}
+                              disabled={!canManageGRNActions || grn.status !== "PENDING"}
+                              className="text-sm font-medium text-violet-600 hover:text-violet-700 disabled:opacity-30 disabled:cursor-not-allowed"
+                            >
+                              Edit
+                            </button>
+                          </Tooltip>
+                          <Tooltip title={!["PENDING", "REJECTED"].includes(grn.status) ? "Only a PENDING or REJECTED GRN can be deleted" : undefined}>
+                            <Popconfirm
+                              title="Delete this GRN?"
+                              description="This action cannot be undone."
+                              onConfirm={() => handleDeleteGRN(grn)}
+                              okText="Delete"
+                              okButtonProps={{ danger: true }}
+                              disabled={!canManageGRNActions || !["PENDING", "REJECTED"].includes(grn.status)}
+                            >
+                              <button
+                                type="button"
+                                disabled={!canManageGRNActions || !["PENDING", "REJECTED"].includes(grn.status)}
+                                className="text-sm font-medium text-red-600 hover:text-red-700 disabled:opacity-30 disabled:cursor-not-allowed"
+                              >
+                                Delete
+                              </button>
+                            </Popconfirm>
+                          </Tooltip>
+                        </div>
+                      </div>
                       )
                     })}
-                  </tbody>
-                </table>
-              </div>
-            </div>
+                  </div>
+                )}
 
-            <div className="flex justify-end gap-3 pt-4 mt-6 border-t border-gray-200">
-              <button
-                type="button"
-                onClick={() => {
-                  setGrnModalOpen(false)
-                  setGrnPO(null)
-                  setGrnItems([])
-                  grnForm.resetFields()
-                }}
-                className="rounded-lg border border-gray-200 px-4 py-2 text-sm font-medium text-gray-700 transition-colors hover:bg-gray-50"
-              >
-                Cancel
-              </button>
-              <button
-                type="submit"
-                disabled={grnLoading}
-                className="inline-flex items-center gap-2 rounded-lg bg-slate-900 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-slate-800 disabled:opacity-50"
-              >
-                {grnLoading ? "Saving GRN..." : existingGRN?.id ? "Update GRN" : "Save GRN"}
-              </button>
-            </div>
-          </Form>
+                {poSummary && poSummary.length > 0 && (
+                  <div>
+                    <h4 className="text-sm font-semibold text-gray-900 mb-2">Item Summary</h4>
+                    <div className="overflow-hidden rounded-lg border border-gray-200">
+                      <table className="min-w-full divide-y divide-gray-200 text-sm">
+                        <thead className="bg-gray-50">
+                          <tr>
+                            <th className="px-3 py-2 text-left text-xs font-medium uppercase text-gray-500">Item</th>
+                            <th className="px-3 py-2 text-center text-xs font-medium uppercase text-gray-500">Ordered</th>
+                            <th className="px-3 py-2 text-center text-xs font-medium uppercase text-gray-500">Received</th>
+                            <th className="px-3 py-2 text-center text-xs font-medium uppercase text-gray-500">Damaged</th>
+                            <th className="px-3 py-2 text-center text-xs font-medium uppercase text-gray-500">Pending</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-gray-100 bg-white">
+                          {poSummary.map((s) => (
+                            <tr key={s.itemId}>
+                              <td className="px-3 py-2">{s.itemName}</td>
+                              <td className="px-3 py-2 text-center">{s.orderedQuantity}</td>
+                              <td className="px-3 py-2 text-center">{s.receivedQuantity}</td>
+                              <td className="px-3 py-2 text-center">{s.damagedQuantity}</td>
+                              <td className="px-3 py-2 text-center font-medium">{s.pendingQuantity}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                )}
+              </div>
+            ) : (
+              <Form form={grnForm} layout="vertical" onFinish={handleCreateOrUpdateGRN}>
+                <div className="grid grid-cols-2 gap-4 mb-4">
+                  <Form.Item
+                    label="GRN Date"
+                    name="receivedDate"
+                    rules={[{ required: true, message: "Please select GRN date" }]}
+                  >
+                    <DatePicker
+                      className="w-full"
+                      disabledDate={(date) => !isReceivedDateValid(date ? date.toDate() : null)}
+                    />
+                  </Form.Item>
+                  <Form.Item
+                    label="Received By"
+                    name="receivedBy"
+                    rules={[{ required: true, message: "Please enter who received the goods" }]}
+                  >
+                    <Input placeholder="Enter receiver name" />
+                  </Form.Item>
+                </div>
+                <Form.Item label="Remarks" name="remarks" className="mb-4">
+                  <Input.TextArea rows={2} placeholder="Overall remarks for this GRN" />
+                </Form.Item>
+
+                <div className="space-y-3">
+                  <div className="flex items-center justify-between">
+                    <label className="text-sm font-medium text-gray-700 flex items-center gap-2">
+                      <FiPackage size={16} className="text-gray-400" />
+                      GRN Items
+                    </label>
+                    <span className="text-xs text-gray-500">
+                      Received quantity defaults to each item's remaining pending quantity
+                    </span>
+                  </div>
+
+                  <div className="border border-gray-200 rounded-lg overflow-hidden">
+                    <table className="w-full">
+                      <thead className="bg-gray-50">
+                        <tr>
+                          <th className="px-3 py-2 text-left text-xs font-medium text-gray-500 uppercase">
+                            Item
+                          </th>
+                          <th className="px-3 py-2 text-center text-xs font-medium text-gray-500 uppercase w-20">
+                            Ordered
+                          </th>
+                          <th className="px-3 py-2 text-center text-xs font-medium text-gray-500 uppercase w-24">
+                            Received
+                          </th>
+                          <th className="px-3 py-2 text-center text-xs font-medium text-gray-500 uppercase w-24">
+                            Damaged
+                          </th>
+                          <th className="px-3 py-2 text-center text-xs font-medium text-gray-500 uppercase w-24">
+                            Net Received
+                          </th>
+                          <th className="px-3 py-2 text-left text-xs font-medium text-gray-500 uppercase w-40">
+                            Item Remarks
+                          </th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-gray-100 bg-white">
+                        {grnItems.map((item, index) => {
+                          const netReceived =
+                            (item.receivedQuantity || 0) - (item.damagedQuantity || 0)
+
+                          return (
+                            <tr key={index}>
+                              <td className="px-3 py-2 text-sm text-gray-800">
+                                {item.itemName}
+                              </td>
+                              <td className="px-3 py-2 text-center text-sm text-gray-600">
+                                {item.orderedQuantity}
+                              </td>
+                              <td className="px-3 py-2">
+                                <InputNumber
+                                  min={0}
+                                  value={item.receivedQuantity}
+                                  onChange={(val) =>
+                                    handleGRNItemChange(index, "receivedQuantity", val || 0)
+                                  }
+                                  className="w-full"
+                                  size="small"
+                                />
+                              </td>
+                              <td className="px-3 py-2">
+                                <InputNumber
+                                  min={0}
+                                  value={item.damagedQuantity}
+                                  onChange={(val) =>
+                                    handleGRNItemChange(index, "damagedQuantity", val || 0)
+                                  }
+                                  className="w-full"
+                                  size="small"
+                                />
+                              </td>
+                              <td className="px-3 py-2 text-center text-sm font-medium text-gray-800">
+                                {netReceived}
+                              </td>
+                              <td className="px-3 py-2">
+                                <Input
+                                  placeholder="Item remarks"
+                                  value={item.remarks}
+                                  onChange={(e) =>
+                                    handleGRNItemChange(index, "remarks", e.target.value)
+                                  }
+                                  size="small"
+                                />
+                              </td>
+                            </tr>
+                          )
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+
+                <div className="flex justify-end gap-3 pt-4 mt-6 border-t border-gray-200">
+                  <button
+                    type="button"
+                    onClick={() => setGrnFormMode("list")}
+                    className="rounded-lg border border-gray-200 px-4 py-2 text-sm font-medium text-gray-700 transition-colors hover:bg-gray-50"
+                  >
+                    Back
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={grnLoading}
+                    className="inline-flex items-center gap-2 rounded-lg bg-slate-900 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-slate-800 disabled:opacity-50"
+                  >
+                    {grnLoading ? "Saving GRN..." : existingGRN?.id ? "Update GRN" : "Save GRN"}
+                  </button>
+                </div>
+              </Form>
+            )}
+          </div>
         )}
       </Modal>
     </ParentLayout>

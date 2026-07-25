@@ -10,11 +10,17 @@ import {
   Skeleton,
   Empty,
   InputNumber,
+  Tooltip,
 } from "antd"
 import { toast } from "react-hot-toast"
 import { ParentLayout } from "../../layout/ParentLayout"
 import { Request } from "../../utils/Request"
 import { AuthContext } from "../../context/AuthContext"
+import { isAdmin } from "../../utils/roles"
+import { getApiErrorMessage } from "../../utils/apiError"
+import { UnitSelect } from "../../components/unit-components/UnitSelect"
+import { StatusActionButtons } from "../../components/status-actions/StatusActionButtons"
+import { MR_TRANSITIONS, getTransitions } from "../../utils/workflow"
 import moment from "moment"
 import {
   FiPlus,
@@ -42,7 +48,9 @@ const STATUS_CONFIG: Record<string, { label: string; color: string; bgColor: str
   PENDING: { label: "Pending", color: "text-amber-700", bgColor: "bg-amber-50", dotColor: "#f59e0b" },
   APPROVED: { label: "Approved", color: "text-emerald-700", bgColor: "bg-emerald-50", dotColor: "#10b981" },
   REJECTED: { label: "Rejected", color: "text-red-700", bgColor: "bg-red-50", dotColor: "#ef4444" },
-  FULFILLED: { label: "Fulfilled", color: "text-blue-700", bgColor: "bg-blue-50", dotColor: "#3b82f6" },
+  ORDERED: { label: "Ordered", color: "text-blue-700", bgColor: "bg-blue-50", dotColor: "#3b82f6" },
+  DELIVERED: { label: "Delivered", color: "text-violet-700", bgColor: "bg-violet-50", dotColor: "#8b5cf6" },
+  CANCELLED: { label: "Cancelled", color: "text-gray-700", bgColor: "bg-gray-100", dotColor: "#6b7280" },
 }
 
 const PRIORITY_OPTIONS = [
@@ -51,12 +59,22 @@ const PRIORITY_OPTIONS = [
   { label: "Low", value: "LOW", color: "#10b981" },
 ]
 
+// Valid backend status set for material requests: PENDING, APPROVED, REJECTED, ORDERED, DELIVERED, CANCELLED
 const STATUS_OPTIONS = [
   { label: "Pending", value: "PENDING", color: "#f59e0b" },
   { label: "Approved", value: "APPROVED", color: "#10b981" },
   { label: "Rejected", value: "REJECTED", color: "#ef4444" },
-  { label: "Fulfilled", value: "FULFILLED", color: "#3b82f6" },
+  { label: "Ordered", value: "ORDERED", color: "#3b82f6" },
+  { label: "Delivered", value: "DELIVERED", color: "#8b5cf6" },
+  { label: "Cancelled", value: "CANCELLED", color: "#6b7280" },
 ]
+
+// APPROVED/REJECTED transitions are admin-only; these are disabled in the status dropdown for non-admins
+const ADMIN_ONLY_STATUSES = new Set(["APPROVED", "REJECTED"])
+
+// The Edit form's status field intentionally excludes Approve/Reject — those are
+// an Admin-only action surfaced separately (mirrors mobile's EditMaterialRequestScreen, §1.1.4)
+const EDIT_STATUS_OPTIONS = STATUS_OPTIONS.filter((s) => !ADMIN_ONLY_STATUSES.has(s.value))
 
 const renderOptionWithDot = (label: string, color: string) => (
   <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
@@ -104,7 +122,7 @@ interface MaterialRequest {
   items: MaterialItem[]
   project?: { id: string; name: string }
   createdAt?: string
-  createdBy?: { id: string; name: string }
+  requestedBy?: { id: string; name: string }
   totalEstimatedCost?: number
 }
 
@@ -118,7 +136,8 @@ const MaterialRequests = () => {
   const navigate = useNavigate()
   const [materialRequests, setMaterialRequests] = useState<MaterialRequest[]>([])
   const [loading, setLoading] = useState(false)
-  const { permissions = [] } = useContext(AuthContext) as any
+  const { permissions = [], user } = useContext(AuthContext) as any
+  const isCurrentUserAdmin = isAdmin(user)
   const [createModalOpen, setCreateModalOpen] = useState(false)
   const [createLoading, setCreateLoading] = useState(false)
   const [form] = Form.useForm()
@@ -138,6 +157,8 @@ const MaterialRequests = () => {
 
   // Actions
   const [actionMenuRequest, setActionMenuRequest] = useState<string | null>(null)
+  const [statusUpdatingId, setStatusUpdatingId] = useState<string | null>(null)
+  const [statusUpdatingTarget, setStatusUpdatingTarget] = useState<string | null>(null)
   const [editModalOpen, setEditModalOpen] = useState(false)
   const [editingRequest, setEditingRequest] = useState<MaterialRequest | null>(null)
   const [editForm] = Form.useForm()
@@ -146,6 +167,9 @@ const MaterialRequests = () => {
   // View details
   const [viewModalOpen, setViewModalOpen] = useState(false)
   const [viewingRequest, setViewingRequest] = useState<MaterialRequest | null>(null)
+  // Purchase Orders already raised against the request being viewed — GET /purchase-orders/material-request/{id}
+  const [viewingRequestPOs, setViewingRequestPOs] = useState<any[]>([])
+  const [viewingRequestPOsLoading, setViewingRequestPOsLoading] = useState(false)
 
   const handleCloseCreateModal = () => {
     setCreateModalOpen(false)
@@ -247,15 +271,18 @@ const MaterialRequests = () => {
     }
   }
 
-  const getMaterialRequestsByProject = async (projectId: string) => {
+  const getMaterialRequestsByProject = async (projectId: string, status?: string, priority?: string) => {
     if (!projectId) return
     setLoading(true)
     try {
-      const response = await Request.get(`/v1/api/material-requests?projectId=${projectId}`)
+      const params = new URLSearchParams({ projectId })
+      if (status) params.append("status", status)
+      if (priority) params.append("priority", priority)
+      const response = await Request.get(`/v1/api/material-requests?${params.toString()}`)
       setMaterialRequests(response.data || [])
     } catch (error) {
       console.log(error)
-      toast.error("Failed to load material requests")
+      toast.error(getApiErrorMessage(error, "Failed to load material requests"))
     } finally {
       setLoading(false)
     }
@@ -265,22 +292,50 @@ const MaterialRequests = () => {
     const project = projects.find((p) => p.id === projectId)
     if (project) {
       setSelectedProject(project)
-      await getMaterialRequestsByProject(projectId)
+      await getMaterialRequestsByProject(projectId, statusFilter, priorityFilter)
     }
   }
 
+  // Re-query the backend with the documented ?status=&priority= filters whenever they change
+  useEffect(() => {
+    if (selectedProject) {
+      getMaterialRequestsByProject(selectedProject.id, statusFilter, priorityFilter)
+    }
+  }, [statusFilter, priorityFilter])
+
   const handleUpdateStatus = async (requestId: string, status: string) => {
+    if (ADMIN_ONLY_STATUSES.has(status) && !isCurrentUserAdmin) {
+      toast.error("Only an Admin can approve or reject a material request")
+      return
+    }
+
+    setStatusUpdatingId(requestId)
+    setStatusUpdatingTarget(status)
     try {
-      await Request.put(`/v1/api/material-requests/${requestId}`, { status })
-      setMaterialRequests((prev) => prev.map((r) => (r.id === requestId ? { ...r, status } : r)))
+      const response: any = await Request.patch(`/v1/api/material-requests/${requestId}/status`, { status })
+      const updated = response?.data
+      setMaterialRequests((prev) =>
+        prev.map((r) => (r.id === requestId ? (updated ? { ...r, ...updated } : { ...r, status }) : r))
+      )
       toast.success("Status updated")
     } catch (error) {
       console.log(error)
-      toast.error("Failed to update status")
+      toast.error(getApiErrorMessage(error, "Failed to update status"))
+    } finally {
+      setStatusUpdatingId(null)
+      setStatusUpdatingTarget(null)
     }
   }
 
   const handleDeleteRequest = async (requestId: string) => {
+    const request = materialRequests.find((r) => r.id === requestId)
+    if (request) {
+      const reason = deleteDisabledReason(request)
+      if (reason) {
+        toast.error(reason)
+        return
+      }
+    }
     try {
       await Request.delete(`/v1/api/material-requests/${requestId}`)
       setMaterialRequests((prev) => prev.filter((r) => r.id !== requestId))
@@ -293,6 +348,11 @@ const MaterialRequests = () => {
   }
 
   const openEditModal = (request: MaterialRequest) => {
+    const reason = editDisabledReason(request)
+    if (reason) {
+      toast.error(reason)
+      return
+    }
     setEditingRequest(request)
     editForm.setFieldsValue({
       title: request.title,
@@ -316,6 +376,20 @@ const MaterialRequests = () => {
     setViewingRequest(request)
     setViewModalOpen(true)
     setActionMenuRequest(null)
+    getPurchaseOrdersForRequest(request.id)
+  }
+
+  const getPurchaseOrdersForRequest = async (materialRequestId: string) => {
+    setViewingRequestPOsLoading(true)
+    try {
+      const response: any = await Request.get(`/v1/api/purchase-orders/material-request/${materialRequestId}`)
+      setViewingRequestPOs(response?.data || [])
+    } catch (error) {
+      console.log(error)
+      setViewingRequestPOs([])
+    } finally {
+      setViewingRequestPOsLoading(false)
+    }
   }
 
   const handleEditRequest = async (values: any) => {
@@ -323,29 +397,66 @@ const MaterialRequests = () => {
     if (!validateItems(editFormItems)) return
 
     try {
+      // PUT /:id only accepts title/description/priority/status — items are managed separately below
       await Request.put(`/v1/api/material-requests/${editingRequest.id}`, {
-        ...values,
-        items: editFormItems.map(item => ({
-          id: item.id,
-          itemName: item.itemName,
-          quantity: item.quantity,
-          unit: item.unit,
-          estimatedCost: item.estimatedCost || 0,
-          remarks: item.remarks || "",
-        })),
+        title: values.title,
+        description: values.description,
+        priority: values.priority,
+        status: values.status,
       })
-      setMaterialRequests((prev) =>
-        prev.map((r) =>
-          r.id === editingRequest.id
-            ? {
-                ...r,
-                ...values,
-                items: editFormItems,
-                totalEstimatedCost: editFormItems.reduce((sum, item) => sum + (item.estimatedCost * item.quantity), 0),
-              }
-            : r
+
+      // Diff edited items against the request's original items to route each
+      // change through the correct dedicated item endpoint
+      const originalItems = editingRequest.items || []
+      const originalById = new Map(originalItems.map((item) => [item.id, item]))
+      const editedIds = new Set(editFormItems.filter((item) => item.id).map((item) => item.id))
+
+      const newItems = editFormItems.filter((item) => !item.id)
+      const changedItems = editFormItems.filter((item) => {
+        if (!item.id) return false
+        const original = originalById.get(item.id)
+        if (!original) return false
+        return (
+          original.itemName !== item.itemName ||
+          original.quantity !== item.quantity ||
+          original.unit !== item.unit ||
+          original.estimatedCost !== item.estimatedCost ||
+          (original.remarks || "") !== (item.remarks || "")
         )
+      })
+      const removedItems = originalItems.filter((item) => item.id && !editedIds.has(item.id))
+
+      await Promise.all([
+        ...newItems.map((item) =>
+          Request.post(`/v1/api/material-requests/${editingRequest.id}/items`, {
+            itemName: item.itemName,
+            quantity: item.quantity,
+            unit: item.unit,
+            estimatedCost: item.estimatedCost || 0,
+            remarks: item.remarks || "",
+          })
+        ),
+        ...changedItems.map((item) =>
+          Request.put(`/v1/api/material-requests/items/${item.id}`, {
+            itemName: item.itemName,
+            quantity: item.quantity,
+            unit: item.unit,
+            estimatedCost: item.estimatedCost || 0,
+            remarks: item.remarks || "",
+          })
+        ),
+        ...removedItems.map((item) =>
+          Request.delete(`/v1/api/material-requests/items/${item.id}`)
+        ),
+      ])
+
+      // Re-fetch the canonical record so local state reflects backend-assigned item ids/values
+      const refreshed: any = await Request.get(`/v1/api/material-requests/${editingRequest.id}`)
+      const updatedRequest = refreshed?.data
+      setMaterialRequests((prev) =>
+        prev.map((r) => (r.id === editingRequest.id ? (updatedRequest || { ...r, ...values, items: editFormItems }) : r))
       )
+
       toast.success("Material request updated")
       setEditModalOpen(false)
       setEditingRequest(null)
@@ -353,7 +464,7 @@ const MaterialRequests = () => {
       setEditFormItems([])
     } catch (error) {
       console.log(error)
-      toast.error("Failed to update material request")
+      toast.error(getApiErrorMessage(error, "Failed to update material request"))
     }
   }
 
@@ -389,8 +500,30 @@ const MaterialRequests = () => {
   }, 0)
 
   const canCreateMaterialRequests = permissions.find((p: any) => p.name === "create_material_requests") || permissions.find((p: any) => p.name === "create_tasks")
-  const canEditMaterialRequests = permissions.find((p: any) => p.name === "edit_material_requests") || permissions.find((p: any) => p.name === "edit_tasks")
+  // Spec's real permission is `update_material_requests` (ADMIN_MODULE_SPEC.md §1.3) — the legacy
+  // "edit_material_requests"/"edit_tasks" names are kept as harmless fallbacks for older role data.
+  const canEditMaterialRequests = !!(
+    permissions.find((p: any) => p.name === "update_material_requests") ||
+    permissions.find((p: any) => p.name === "edit_material_requests") ||
+    permissions.find((p: any) => p.name === "edit_tasks")
+  )
   const canDeleteMaterialRequests = permissions.find((p: any) => p.name === "delete_material_requests") || permissions.find((p: any) => p.name === "delete_tasks")
+
+  // Edit / item CRUD / Delete are only available while PENDING, matching mobile's Detail
+  // screen (ADMIN_MODULE_SPEC.md §1.1.3/§1.3) — once approved/rejected/ordered, fields lock.
+  const canModifyRequest = (request: MaterialRequest) => (request.status || "PENDING").toUpperCase() === "PENDING"
+
+  const editDisabledReason = (request: MaterialRequest): string | null => {
+    if (!canEditMaterialRequests) return "You don't have permission to edit material requests"
+    if (!canModifyRequest(request)) return "Only a PENDING request can be edited"
+    return null
+  }
+
+  const deleteDisabledReason = (request: MaterialRequest): string | null => {
+    if (!canDeleteMaterialRequests) return "You don't have permission to delete material requests"
+    if (!canModifyRequest(request)) return "Only a PENDING request can be deleted"
+    return null
+  }
 
   const renderItemsForm = (
     items: MaterialItem[],
@@ -446,11 +579,9 @@ const MaterialRequests = () => {
                   />
                 </td>
                 <td className="px-2 py-2">
-                  <Select
-                    placeholder="Unit"
+                  <UnitSelect
                     value={item.unit}
-                    onChange={(val) => onChange(index, "unit", val)}
-                    options={UNIT_OPTIONS}
+                    onChange={(val) => onChange(index, "unit", val || "")}
                     className="w-full"
                     size="small"
                   />
@@ -739,17 +870,20 @@ const MaterialRequests = () => {
                                       <FiFileText size={16} className="text-gray-400" />
                                       View Details
                                     </button>
-                                    <button
-                                      onClick={() => {
-                                        setActionMenuRequest(null)
-                                        navigate('/purchase-orders', { state: { materialRequest: request, projectId: selectedProject?.id } })
-                                      }}
-                                      className="flex w-full items-center gap-3 px-4 py-2.5 text-left text-sm text-gray-700 hover:bg-gray-50"
-                                    >
-                                      <FiShoppingCart size={16} className="text-gray-400" />
-                                      Generate PO
-                                    </button>
-                                    {canEditMaterialRequests && (
+                                    {/* Generate PO is only meaningful once a request is APPROVED, and PO creation itself is admin-only (§1.5/§2.3) */}
+                                    {request.status?.toUpperCase() === "APPROVED" && isCurrentUserAdmin && (
+                                      <button
+                                        onClick={() => {
+                                          setActionMenuRequest(null)
+                                          navigate('/purchase-orders', { state: { materialRequest: request, projectId: selectedProject?.id } })
+                                        }}
+                                        className="flex w-full items-center gap-3 px-4 py-2.5 text-left text-sm text-gray-700 hover:bg-gray-50"
+                                      >
+                                        <FiShoppingCart size={16} className="text-gray-400" />
+                                        Generate PO
+                                      </button>
+                                    )}
+                                    {canEditMaterialRequests && canModifyRequest(request) && (
                                       <button
                                         onClick={() => openEditModal(request)}
                                         className="flex w-full items-center gap-3 px-4 py-2.5 text-left text-sm text-gray-700 hover:bg-gray-50"
@@ -758,7 +892,7 @@ const MaterialRequests = () => {
                                         Edit Request
                                       </button>
                                     )}
-                                    {canDeleteMaterialRequests && (
+                                    {canDeleteMaterialRequests && canModifyRequest(request) && (
                                       <>
                                         <div className="my-1 border-t border-gray-100" />
                                         <button
@@ -803,10 +937,10 @@ const MaterialRequests = () => {
                               Created {formatDate(request.createdAt)}
                             </div>
 
-                            {/* Created By */}
-                            {request.createdBy && (
+                            {/* Requested By */}
+                            {request.requestedBy && (
                               <div className="text-xs text-gray-500">
-                                by {request.createdBy.name}
+                                by {request.requestedBy.name}
                               </div>
                             )}
                           </div>
@@ -816,21 +950,25 @@ const MaterialRequests = () => {
                       {/* Request Footer - Status & Priority Controls */}
                       <div className="flex flex-wrap items-center justify-between gap-3 border-t border-gray-100 bg-gray-50/50 px-4 py-3">
                         <div className="flex items-center gap-2">
-                          {/* Status Dropdown */}
-                          <div className="flex items-center gap-2 rounded-lg border border-gray-200 bg-white px-1 py-1">
-                            <span style={{ width: 10, height: 10, borderRadius: '50%', backgroundColor: statusConfig.dotColor, display: 'inline-block', marginLeft: 8 }} />
-                            <Select
-                              value={request.status || "PENDING"}
-                              onChange={(value) => handleUpdateStatus(request.id, value)}
-                              size="small"
-                              variant="borderless"
-                              style={{ minWidth: 110 }}
-                              options={STATUS_OPTIONS.map((s) => ({
-                                label: renderOptionWithDot(s.label, s.color),
-                                value: s.value,
-                              }))}
-                            />
+                          {/* Status Badge (read-only) — actual transitions happen via the contextual buttons below */}
+                          <div className="flex items-center gap-2 rounded-lg border border-gray-200 bg-white px-3 py-1.5">
+                            <span style={{ width: 8, height: 8, borderRadius: '50%', backgroundColor: statusConfig.dotColor, display: 'inline-block' }} />
+                            <span className={`text-xs font-medium ${statusConfig.color}`}>{statusConfig.label}</span>
                           </div>
+
+                          {/* Contextual status actions — only the valid next-states for the current status, per §1.2 */}
+                          <StatusActionButtons
+                            variant="link"
+                            options={getTransitions(MR_TRANSITIONS, request.status).map((t) => ({
+                              ...t,
+                              disabled: t.adminOnly ? !isCurrentUserAdmin : !canEditMaterialRequests,
+                              disabledReason: t.adminOnly
+                                ? "Only an Admin can approve or reject a material request"
+                                : "You don't have permission to update this request",
+                            }))}
+                            updatingStatus={statusUpdatingId === request.id ? statusUpdatingTarget : undefined}
+                            onTransition={(status) => handleUpdateStatus(request.id, status)}
+                          />
 
                           {/* Priority Badge */}
                           {priorityConfig && (
@@ -949,16 +1087,21 @@ const MaterialRequests = () => {
                 }))}
               />
             </Form.Item>
-            <Form.Item label="Status" name="status">
+            <Form.Item
+              label="Status"
+              name="status"
+              extra={
+                ADMIN_ONLY_STATUSES.has((editingRequest?.status || "").toUpperCase())
+                  ? "Approve/Reject can only be changed from the request's Detail view by an Admin"
+                  : undefined
+              }
+            >
+              {/* Approve/Reject are intentionally excluded here — that's an Admin-only action
+                  surfaced from the status action buttons, not this general edit form (§1.1.4) */}
               <Select
                 placeholder="Select status"
-                options={STATUS_OPTIONS.map((s:any) => ({
-                  label: (
-                    <span className="flex items-center gap-2">
-                      <span className={`h-2 w-2 rounded-full ${s.dot}`} />
-                      {s.label}
-                    </span>
-                  ),
+                options={EDIT_STATUS_OPTIONS.map((s) => ({
+                  label: renderOptionWithDot(s.label, s.color),
                   value: s.value,
                 }))}
               />
@@ -1001,6 +1144,7 @@ const MaterialRequests = () => {
         onCancel={() => {
           setViewModalOpen(false)
           setViewingRequest(null)
+          setViewingRequestPOs([])
         }}
         footer={null}
         width={700}
@@ -1031,10 +1175,48 @@ const MaterialRequests = () => {
               </div>
               <div className="mt-3 flex flex-wrap items-center gap-4 text-sm text-gray-500">
                 <span>Created: {formatDate(viewingRequest.createdAt)}</span>
-                {viewingRequest.createdBy && <span>By: {viewingRequest.createdBy.name}</span>}
+                {viewingRequest.requestedBy && <span>By: {viewingRequest.requestedBy.name}</span>}
                 {viewingRequest.project && <span>Project: {viewingRequest.project.name}</span>}
               </div>
+
+              {/* Contextual status actions — Approve/Reject/Mark Ordered/Delivered/Cancel per §1.1.3 */}
+              <div className="mt-3 border-t border-gray-200 pt-3">
+                <StatusActionButtons
+                  options={getTransitions(MR_TRANSITIONS, viewingRequest.status).map((t) => ({
+                    ...t,
+                    disabled: t.adminOnly ? !isCurrentUserAdmin : !canEditMaterialRequests,
+                    disabledReason: t.adminOnly
+                      ? "Only an Admin can approve or reject a material request"
+                      : "You don't have permission to update this request",
+                  }))}
+                  updatingStatus={statusUpdatingId === viewingRequest.id ? statusUpdatingTarget : undefined}
+                  onTransition={(status) => handleUpdateStatus(viewingRequest.id, status)}
+                  emptyText="No further status actions available"
+                />
+              </div>
             </div>
+
+            {/* Purchase Orders raised against this request — GET /purchase-orders/material-request/{id} (§1.5) */}
+            {(viewingRequestPOsLoading || viewingRequestPOs.length > 0) && (
+              <div>
+                <h4 className="mb-3 text-sm font-semibold text-gray-900">Purchase Orders</h4>
+                {viewingRequestPOsLoading ? (
+                  <Skeleton active paragraph={{ rows: 1 }} />
+                ) : (
+                  <div className="overflow-hidden rounded-lg border border-gray-200 divide-y divide-gray-100">
+                    {viewingRequestPOs.map((po) => (
+                      <div key={po.id} className="flex items-center justify-between px-4 py-2.5">
+                        <div>
+                          <p className="text-sm font-medium text-gray-900">{po.poNumber || `PO-${po.id.slice(0, 8)}`}</p>
+                          <p className="text-xs text-gray-500">{po.vendorName || "—"}</p>
+                        </div>
+                        <span className="text-xs font-medium text-gray-500">{po.status}</span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
 
             {/* Items Table */}
             <div>
@@ -1082,22 +1264,26 @@ const MaterialRequests = () => {
                 onClick={() => {
                   setViewModalOpen(false)
                   setViewingRequest(null)
+                  setViewingRequestPOs([])
                 }}
                 className="rounded-lg border border-gray-200 px-4 py-2 text-sm font-medium text-gray-700 transition-colors hover:bg-gray-50"
               >
                 Close
               </button>
               {canEditMaterialRequests && (
-                <button
-                  onClick={() => {
-                    setViewModalOpen(false)
-                    openEditModal(viewingRequest)
-                  }}
-                  className="inline-flex items-center gap-2 rounded-lg bg-slate-900 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-slate-800"
-                >
-                  <FiEdit2 size={16} />
-                  Edit Request
-                </button>
+                <Tooltip title={editDisabledReason(viewingRequest)}>
+                  <button
+                    onClick={() => {
+                      setViewModalOpen(false)
+                      openEditModal(viewingRequest)
+                    }}
+                    disabled={!!editDisabledReason(viewingRequest)}
+                    className="inline-flex items-center gap-2 rounded-lg bg-slate-900 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-slate-800 disabled:opacity-40 disabled:cursor-not-allowed"
+                  >
+                    <FiEdit2 size={16} />
+                    Edit Request
+                  </button>
+                </Tooltip>
               )}
             </div>
           </div>
